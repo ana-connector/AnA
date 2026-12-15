@@ -9,6 +9,7 @@ import {
   HomeIcon,
   LockIcon,
   PlusIcon,
+  PanelRightIcon,
   Settings2Icon,
   TerminalIcon,
   XIcon,
@@ -63,7 +64,7 @@ export function TabStrip({
   actions?: ReactNode;
   className?: string;
 }) {
-  const { tabs, activeHref, focusedPane, close, open, selectTab } = useTabs();
+  const { tabs, activeHref, focusedPane, close, open, selectTab, dropTab } = useTabs();
   const here = pane.id === focusedPane;
   const activeTab = useRef<HTMLDivElement | null>(null);
 
@@ -211,7 +212,7 @@ export function TabStrip({
                 // as clutter, and one that only appears on hover cannot be
                 // reached by keyboard.
                 className={cn(
-                  "flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/tab:opacity-100",
+                  "flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/tab:opacity-100 [@media(pointer:coarse)]:opacity-100",
                   current && "opacity-100"
                 )}
               >
@@ -234,6 +235,14 @@ export function TabStrip({
           <PlusIcon className="size-4" strokeWidth={1.5} />
         </button>
       </nav>
+
+      {pane.tabs.length > 1 && pane.active && (
+        <button type="button" aria-label="현재 탭 오른쪽에 분할" title="현재 탭 오른쪽에 분할"
+          onClick={() => dropTab(pane.id, "right", pane.active!, pane.id)}
+          className="my-1 flex size-7 shrink-0 items-center justify-center self-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+          <PanelRightIcon className="size-4" />
+        </button>
+      )}
 
       {actions ? <div className="flex shrink-0 items-center gap-1 pl-2">{actions}</div> : null}
     </header>

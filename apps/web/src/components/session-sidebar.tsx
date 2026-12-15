@@ -99,6 +99,7 @@ export function SessionSidebar({
   };
   const { resolvedTheme, setTheme } = useTheme();
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
+  const [loadError, setLoadError] = useState(false);
   // The id of the workspace whose folder is ANA's own source tree, when the
   // repository is mounted. Work there changes ANA, so that row says so.
   const [selfWorkspaceId, setSelfWorkspaceId] = useState<string | null>(null);
@@ -124,6 +125,7 @@ export function SessionSidebar({
       (items) => {
         if (loadState.current.mounted && loadState.current.request === request) {
           setWorkspaces(items);
+          setLoadError(false);
           // The sidebar is on every page, so this is also the one place that
           // reliably knows what each workspace is called and what it looks
           // like. The tabs take their name and icon from here rather than
@@ -158,7 +160,7 @@ export function SessionSidebar({
         return items;
       },
       () => {
-        if (loadState.current.mounted && loadState.current.request === request) setWorkspaces([]);
+        if (loadState.current.mounted && loadState.current.request === request) setLoadError(true);
         return [];
       },
     );
@@ -435,6 +437,12 @@ export function SessionSidebar({
             belongs to the installation and picks its workspace per job. */}
         <SidebarGroup>
           <SidebarGroupContent>
+            {loadError && (
+              <div role="alert" className="mx-2 mb-2 rounded-md border border-border p-2 text-xs">
+                <p>워크스페이스를 불러오지 못했습니다. 연결을 확인해 주세요.</p>
+                <button type="button" className="mt-1 underline underline-offset-2 focus-visible:outline-2" onClick={() => void refresh()}>다시 시도</button>
+              </div>
+            )}
             <SidebarMenu>
               <SidebarMenuItem>
                 <SidebarMenuButton
@@ -473,7 +481,7 @@ export function SessionSidebar({
               </div>
             )}
 
-            {workspaces === null ? (
+            {workspaces === null && loadError ? null : workspaces === null ? (
               <div className="flex flex-col gap-2 px-2">
                 <Skeleton className="h-8 w-full" />
                 <Skeleton className="h-8 w-full" />

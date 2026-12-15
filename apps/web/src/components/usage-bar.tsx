@@ -73,13 +73,6 @@ function resetLabel(epochSeconds: number | null): string | null {
   return sameDay ? clock : `${at.getMonth() + 1}/${at.getDate()} ${clock}`;
 }
 
-function barClass(value: number | null): string {
-  if (value === null) return "bg-muted-foreground/40";
-  if (value >= 0.9) return "bg-destructive";
-  if (value >= 0.7) return "bg-primary";
-  return "bg-primary/60";
-}
-
 /** Status bar: how close each CLI is to its limits.
  *
  *  Only the five-hour window is on screen. It is the one that decides whether
@@ -265,77 +258,24 @@ export function UsageBar({
             // CLI is routable, and it turns red when its last call failed.
             // What it must not do is show a meter ANA would have had to invent.
             return (
-              <Tooltip key={agent}>
-                <TooltipTrigger
-                  render={
-                    <span className="flex cursor-default items-center gap-1.5">
-                      <Icon
-                        className={cn("size-3.5 shrink-0", failure && "text-destructive")}
-                        aria-label={AGENT_NAME[agent] ?? agent}
-                        mono={!!failure}
-                      />
-                    </span>
-                  }
-                />
-                <TooltipContent className="flex flex-col gap-0.5">
-                  <span className="font-medium">{AGENT_NAME[agent] ?? agent}</span>
-                  {failure ? (
-                    <span className="max-w-64 text-destructive">직전 호출 실패: {failure}</span>
-                  ) : null}
-                  <span>한도 API가 없어 사용량을 표시하지 않습니다</span>
-                </TooltipContent>
-              </Tooltip>
+              <div key={agent} className="flex flex-wrap items-center gap-1.5">
+                <Icon className={cn("size-3.5 shrink-0", failure && "text-destructive")} aria-hidden="true" mono={!!failure} />
+                <span>{AGENT_NAME[agent] ?? agent}: 한도 정보 없음</span>
+                {failure && <span className="break-words text-destructive">직전 호출 실패: {failure}</span>}
+              </div>
             );
           }
           return (
-            <Tooltip key={agent}>
-              <TooltipTrigger
-                render={
-                  <span className="flex cursor-default items-center gap-1.5">
-                    <Icon
-                      className={cn("size-3.5 shrink-0", failure && "text-destructive")}
-                      aria-label={AGENT_NAME[agent] ?? agent}
-                      // The brand marks with fixed fills ignore a text colour,
-                      // so the failing state asks for the monochrome variant.
-                      mono={!!failure}
-                    />
-                    <span className="h-1.5 w-14 overflow-hidden rounded-full bg-muted">
-                      <span
-                        className={cn(
-                          "block h-full",
-                          barClass(fiveHour.utilization),
-                          fiveHour.source !== "reported" && "opacity-60"
-                        )}
-                        style={{ width: `${Math.round((fiveHour.utilization ?? 0) * 100)}%` }}
-                      />
-                    </span>
-                    <span className="tabular-nums">{percent(fiveHour.utilization)}</span>
-                  </span>
-                }
-              />
-              <TooltipContent className="flex flex-col gap-0.5">
-                <span className="font-medium">{AGENT_NAME[agent] ?? agent}</span>
-                {failure ? (
-                  <span className="max-w-64 text-destructive">직전 호출 실패: {failure}</span>
-                ) : null}
-                <span>
-                  {fiveHour.label} {percent(fiveHour.utilization)}
-                  {spentLabel(fiveHour) ? ` (${spentLabel(fiveHour)})` : ""}
-                  {resetLabel(fiveHour.resets_at)
-                    ? ` · 초기화 ${resetLabel(fiveHour.resets_at)}`
-                    : ""}
-                </span>
-                {longer ? (
-                  <span>
-                    {longer.label} {percent(longer.utilization)}
-                    {spentLabel(longer) ? ` (${spentLabel(longer)})` : ""}
-                    {resetLabel(longer.resets_at)
-                      ? ` · 초기화 ${resetLabel(longer.resets_at)}`
-                      : ""}
-                  </span>
-                ) : null}
-              </TooltipContent>
-            </Tooltip>
+            <div key={agent} className="flex flex-wrap items-center gap-1.5">
+              <Icon className={cn("size-3.5 shrink-0", failure && "text-destructive")} aria-hidden="true" mono={!!failure} />
+              <span>{AGENT_NAME[agent] ?? agent}</span>
+              <span className="tabular-nums">{fiveHour.label} {percent(fiveHour.utilization)}</span>
+              {resetLabel(fiveHour.resets_at) && <span>초기화 {resetLabel(fiveHour.resets_at)}</span>}
+              {longer && <span className="tabular-nums">· {longer.label} {percent(longer.utilization)}{resetLabel(longer.resets_at) ? ` · 초기화 ${resetLabel(longer.resets_at)}` : ""}</span>}
+              {spentLabel(fiveHour) && <span>({spentLabel(fiveHour)})</span>}
+              {spentLabel(longer ?? fiveHour) && longer && <span>({spentLabel(longer)})</span>}
+              {failure && <span className="break-words text-destructive">직전 호출 실패: {failure}</span>}
+            </div>
           );
         })
       )}

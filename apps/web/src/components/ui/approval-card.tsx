@@ -140,12 +140,7 @@ export function ApprovalCard({
           </Tooltip>
         ) : null}
         {where ? (
-          <Tooltip>
-            <TooltipTrigger render={<span className="max-w-64 truncate font-mono" />}>
-              {where}
-            </TooltipTrigger>
-            <TooltipContent>{where}</TooltipContent>
-          </Tooltip>
+          <span className="min-w-0 break-all font-mono">작업 위치: {where}</span>
         ) : null}
         <span>{submitted ? "결정 확인 중…" : "답하지 않으면 자동으로 차단됩니다"}</span>
       </div>

@@ -414,7 +414,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
 
                 {!loadingHistory && messages.length === 0 && (
                   <MessageScrollerItem messageId="empty">
-                    <Empty className="py-16">
+                    <Empty className="py-10 sm:py-16">
                       <EmptyHeader>
                         <EmptyMedia variant="icon">
                           <NetworkIcon />
@@ -423,20 +423,18 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                           {workspaceName ? `${workspaceName}에서 시작` : "무엇을 해볼까요"}
                         </EmptyTitle>
                         <EmptyDescription>
-                          요청을 적으면 대장 에이전트가 판단합니다. 아는 것으로 답할 수 있으면
-                          바로 답하고, 기계를 건드려야 하면 작업으로 나눠 하위 에이전트에게
-                          맡깁니다. 파일을 바꾸는 작업은 각자 격리된 git 워크트리에서 돌고,
-                          위험한 명령은 실행 전에 승인을 받습니다.
+                          프로젝트에 관해 질문하거나 필요한 작업을 요청하세요.
+                          승인이 필요한 작업은 실행 전에 확인을 요청합니다.
                         </EmptyDescription>
                       </EmptyHeader>
                       <EmptyContent>
-                        <div className="flex flex-col gap-1.5">
+                        <div className="flex w-full flex-col gap-2">
                           {STARTERS.map((starter) => (
                             <Button
                               key={starter}
                               variant="outline"
                               size="sm"
-                              className="h-auto justify-start whitespace-normal py-1.5 text-left"
+                              className="h-auto min-h-10 justify-start whitespace-normal px-3 py-2 text-left font-normal"
                               onClick={() => composerRef.current?.fill(starter)}
                             >
                               {starter}

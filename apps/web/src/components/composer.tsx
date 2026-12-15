@@ -61,6 +61,7 @@ export function Composer({
   const [value, setValue] = useState(() => readChatDraft(sessionId));
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const hintId = `composer-hint-${sessionId}`;
 
   useImperativeHandle(ref, () => ({
     fill: (text: string) => {
@@ -83,7 +84,7 @@ export function Composer({
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!value.trim() || streaming || submitting) return;
+    if (!value.trim() || !connected || streaming || submitting) return;
     const sent = value;
     setSubmitting(true);
     try {
@@ -109,18 +110,23 @@ export function Composer({
   // The same column as the transcript: a wider box under a narrower reading
   // line reads as two different pages.
   return (
-    <form onSubmit={submit} className="mx-auto w-full max-w-[68ch] shrink-0 px-4 py-3">
-      <InputGroup>
+    <form onSubmit={submit} className="mx-auto w-full max-w-[68ch] shrink-0 px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
+      <InputGroup className="bg-card shadow-sm">
         <InputGroupTextarea
           ref={textareaRef}
           rows={1}
           value={value}
           onChange={(e) => { setValue(e.target.value); writeChatDraft(sessionId, e.target.value); }}
           onKeyDown={onKeyDown}
+          aria-label="메시지 입력"
+          aria-describedby={hintId}
           placeholder={placeholder}
-          className="max-h-32 resize-none"
+          className="max-h-32 resize-none px-4 pt-3"
         />
         <InputGroupAddon align="block-end">
+          <span id={hintId} className="min-w-0 flex-1 text-xs font-normal text-muted-foreground" role="status">
+            {!connected ? "연결 중입니다. 작성한 내용은 보관됩니다." : submitting ? "메시지를 보내는 중…" : streaming ? "응답 중에도 다음 메시지를 작성할 수 있습니다." : "Enter로 보내기 · Shift+Enter로 줄바꿈"}
+          </span>
           {streaming ? (
             <InputGroupButton
               type="button"
@@ -128,6 +134,7 @@ export function Composer({
               variant="destructive"
               className="ml-auto"
               onClick={onCancel}
+              aria-label="응답 중단"
               title="이 턴 중단"
             >
               <SquareIcon />
@@ -139,6 +146,7 @@ export function Composer({
               variant="default"
               className="ml-auto"
               disabled={!connected || !value.trim() || submitting}
+              aria-label="메시지 보내기"
               title="보내기 (Enter)"
             >
               <SendIcon />
