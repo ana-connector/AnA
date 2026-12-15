@@ -5,7 +5,7 @@ import { ChevronDownIcon, ChevronRightIcon, FolderIcon, GitBranchIcon, PanelRigh
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useTabs } from "@/components/tabs";
-import { FileTypeIcon } from "@/components/file-type-icon";
+import { FileTypeIcon, FolderTypeIcon } from "@/components/file-type-icon";
 import { fetchWorkspaceFiles, type WorkspaceFileEntry, type WorkspaceFileListing } from "@/lib/api";
 import { fileHref, workspaceFromHref } from "@/lib/workspace-routes";
 import { cn } from "@/lib/utils";
@@ -14,11 +14,11 @@ function gitLabel(status: string | null) {
   if (!status) return null;
   if (status === "!!") return null;
   if (status.includes("U") || status === "AA" || status === "DD") return { text: "U", title: "충돌", tone: "text-destructive" };
-  if (status === "??" || status.includes("A")) return { text: "A", title: "새 파일", tone: "text-emerald-700 dark:text-emerald-400" };
+  if (status === "??" || status.includes("A")) return { text: "A", title: "새 파일", tone: "text-muted-foreground" };
   if (status.includes("D")) return { text: "D", title: "삭제", tone: "text-destructive" };
-  if (status.includes("R")) return { text: "R", title: "이름 변경", tone: "text-sky-700 dark:text-sky-400" };
-  if (status.includes("C")) return { text: "C", title: "복사", tone: "text-sky-700 dark:text-sky-400" };
-  return { text: "M", title: status === "*" ? "변경 있음" : "수정", tone: "text-amber-700 dark:text-amber-400" };
+  if (status.includes("R")) return { text: "R", title: "이름 변경", tone: "text-muted-foreground" };
+  if (status.includes("C")) return { text: "C", title: "복사", tone: "text-muted-foreground" };
+  return { text: "M", title: status === "*" ? "변경 있음" : "수정", tone: "text-muted-foreground" };
 }
 
 function GitBadge({ entry }: { entry: WorkspaceFileEntry }) {
@@ -40,7 +40,7 @@ function GitOverview({ listing }: { listing: WorkspaceFileListing | null }) {
   const parts = [staged && `스테이징 ${staged}`, modified && `수정 ${modified}`, untracked && `새 파일 ${untracked}`, conflicts && `충돌 ${conflicts}`].filter(Boolean);
   return <div className="flex flex-col gap-1 border-b px-3 py-2 text-[11px]">
     <div className="flex items-center gap-1.5 font-mono text-foreground"><GitBranchIcon className="size-3" /><span className="truncate">{listing.branch ?? "분리된 HEAD"}</span></div>
-    <div className={parts.length ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}>{parts.length ? parts.join(" · ") : "변경 사항 없음"}</div>
+    <div className="text-muted-foreground">{parts.length ? parts.join(" · ") : "변경 사항 없음"}</div>
   </div>;
 }
 
@@ -76,7 +76,7 @@ function Folder({ workspaceId, path, depth, revision, onOpenFile, onRootLoaded, 
       className={cn("flex h-8 w-full items-center gap-1.5 rounded px-2 text-left text-xs hover:bg-accent", ignored && "text-muted-foreground/60")}
       style={{ paddingLeft: `${depth * 18 + 10}px` }}>
       {open ? <ChevronDownIcon className="size-3 shrink-0" /> : <ChevronRightIcon className="size-3 shrink-0" />}
-      <FolderIcon className="size-3.5 shrink-0" />
+      <FolderTypeIcon name={entry?.name ?? path.split("/").pop() ?? ""} open={open} />
       <span className={cn("min-w-0 flex-1 truncate", status?.tone)}>{entry?.name ?? path.split("/").pop()}</span>
       {entry && <GitBadge entry={entry} />}
     </button>}
@@ -143,7 +143,7 @@ export function WorkspaceFilesSidebar() {
       </aside>}
     <Button variant="secondary" size="icon" className="fixed right-4 bottom-14 z-30 rounded-full shadow-md md:hidden" title="프로젝트 파일" onClick={() => setMobileOpen(true)}><FolderIcon /></Button>
     <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-      <SheetContent className="w-72 gap-0 p-0">
+      <SheetContent className="w-72 gap-0 bg-sidebar p-0 text-sidebar-foreground">
         <SheetTitle className="border-b px-4 py-3">프로젝트 파일</SheetTitle>
         <GitOverview listing={listing} />
         <div className="min-h-0 flex-1 overflow-auto py-2" key={workspaceId}>
