@@ -1,4 +1,16 @@
 services:
+  cli-updater:
+    restart: unless-stopped
+    image: ana-server:latest
+    depends_on:
+      - server
+    command: ["python", "-m", "packages.orchestrator.cli_updates"]
+    environment:
+      - ANA_CLI_UPDATE_INTERVAL_SECONDS=${ANA_CLI_UPDATE_INTERVAL_SECONDS:-21600}
+    volumes:
+      - ana_state:/home/ana/.ana
+      - ./packages/orchestrator/cli_updates.py:/app/packages/orchestrator/cli_updates.py:ro
+
   postgres:
     restart: unless-stopped
     image: pgvector/pgvector:pg16
@@ -25,6 +37,7 @@ services:
 
   server:
     restart: unless-stopped
+    image: ana-server:latest
     build:
       context: .
       dockerfile: apps/server/Dockerfile
@@ -166,7 +179,7 @@ services:
       - ANDROID_SDK_ROOT=${ANA_HOST_ANDROID_SDK:-/home/hello/Android/sdk}
       - JAVA_HOME=${ANA_HOST_JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}
       - ADB_SERVER_SOCKET=tcp:host.docker.internal:${ANA_ADB_GATEWAY_PORT:-15037}
-      - PATH=${ANA_HOST_FLUTTER_SDK:-/home/hello/development/flutter}/bin:${ANA_HOST_ANDROID_SDK:-/home/hello/Android/sdk}/platform-tools:${ANA_HOST_JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      - PATH=/home/ana/.ana/cli/bin:${ANA_HOST_FLUTTER_SDK:-/home/hello/development/flutter}/bin:${ANA_HOST_ANDROID_SDK:-/home/hello/Android/sdk}/platform-tools:${ANA_HOST_JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       # Answering approvals and questions from a phone
       # (docs/plans/2026-09-24-discord-remote-approvals.md). Nothing is
       # published for this: the bot dials Discord *out* over the gateway, and

@@ -7,11 +7,10 @@ FROM python:3.13-slim
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git docker-cli unzip zip xz-utils \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
-    # Pinned, not floating: a cached layer kept the image on claude 2.1.197
-    # long after the account needed 2.1.280 ("Claude Code 2.1.197 does not
-    # support this model"), and a bare `npm install -g` gives no way to tell
-    # which version an image actually holds. Bump these deliberately.
-    && npm install -g @anthropic-ai/claude-code@2.1.280 @openai/codex@0.156.1 \
+    # Tested fallback versions. The cli-updater service checks Codex and
+    # OpenCode for new stable releases and switches the shared binaries only
+    # after their required command-line flags pass a smoke check.
+    && npm install -g @anthropic-ai/claude-code@2.1.280 @openai/codex@0.177.4 @opencode/cli@2.5.1 \
     # `uv`, for `uvx`: the MCP servers in config/mcp.yaml are Python ones run
     # straight from PyPI, and without uvx on PATH they are skipped as
     # unavailable rather than failing loudly.
@@ -26,15 +25,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     && curl -fsSL https://cursor.com/install | HOME=/opt/cursor-agent-install bash \
     && ln -sf /opt/cursor-agent-install/.local/bin/agent /usr/local/bin/agent \
     && ln -sf /opt/cursor-agent-install/.local/bin/cursor-agent /usr/local/bin/cursor-agent \
-    # OpenCode CLI: a single Bun executable from the vendor's installer, which
-    # always writes under $HOME/.opencode/bin. Same treatment as Cursor's —
-    # installed into a directory of its own and linked onto the system PATH, so
-    # the `ana` user finds it without a login shell. Pinned like claude/codex/
-    # kimi above: the adapter's event mapping was read off this version, and a
-    # floating install would change the CLI under it without a code change.
-    && curl -fsSL https://opencode.ai/install \
-       | env HOME=/opt/opencode-install VERSION=1.18.26 bash \
-    && ln -sf /opt/opencode-install/.opencode/bin/opencode /usr/local/bin/opencode \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -72,6 +62,7 @@ RUN groupadd -g ${APP_GID} ana \
     && chown -R ana:ana /home/ana/.cache /home/ana/.ana /home/ana/.config /home/ana/.local
 USER ana
 ENV HOME=/home/ana
+ENV PATH=/home/ana/.ana/cli/bin:$PATH
 
 ENV ANA_WORKSPACE_DIR=/home/hello/workspace
 EXPOSE 8000
