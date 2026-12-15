@@ -141,15 +141,21 @@ def _rung_dicts(raw) -> list[dict]:
         if not isinstance(entry, dict) or not entry.get("agent"):
             continue
         until = entry.get("until") if isinstance(entry.get("until"), dict) else {}
+        legacy_ai_route = entry["agent"] == "tapie"
+        model = entry.get("model") or ""
+        if legacy_ai_route:
+            from packages.orchestrator.models import CLAUDE_MODELS
+            if model in CLAUDE_MODELS:
+                model = "airoute/auto"
         rungs.append(
             {
                 "agent": str(entry["agent"]),
-                "model": entry.get("model") or "",
-                "effort": entry.get("effort") or "",
-                "window": until.get("window") or "",
+                "model": model,
+                "effort": "" if legacy_ai_route else entry.get("effort") or "",
+                "window": "" if legacy_ai_route else until.get("window") or "",
                 # None rather than 0: "no limit" and "leave immediately" are
                 # different rungs, and 0 is a real threshold.
-                "utilization": until.get("utilization"),
+                "utilization": None if legacy_ai_route else until.get("utilization"),
             }
         )
     return rungs

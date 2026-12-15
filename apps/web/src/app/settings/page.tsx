@@ -27,8 +27,7 @@ import { AgentSwitches } from "@/components/agent-switches";
 export default function SettingsPage() {
   const [routing, setRouting] = useState<string | null>(null);
   const [systemPrompt, setSystemPrompt] = useState("");
-  // Claude runs on the subscription; the key path is the `tapie` agent now,
-  // and the ladder is where you choose between them.
+  // Claude uses the subscription; the persisted `tapie` slot now uses AI Route.
   const authMode = "pro";
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);

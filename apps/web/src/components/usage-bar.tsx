@@ -8,7 +8,7 @@ import {
   KimiIcon,
   OpenAIIcon,
   OpenCodeIcon,
-  TapieIcon,
+  AiRouteIcon,
 } from "@/components/agent-icons";
 import { fetchUsage, syncUsage, type UsageSnapshot, type UsageWindow } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -29,7 +29,7 @@ const AGENT_ICON: Record<string, (props: AgentIconProps) => React.ReactElement> 
   claude: ClaudeIcon,
   codex: OpenAIIcon,
   kimi: KimiIcon,
-  tapie: TapieIcon,
+  tapie: AiRouteIcon,
   cursor: CursorIcon,
   opencode: OpenCodeIcon,
 };
@@ -38,7 +38,7 @@ const AGENT_NAME: Record<string, string> = {
   claude: "Claude Code",
   codex: "Codex",
   kimi: "Kimi Code",
-  tapie: "TAPIE",
+  tapie: "AI Route",
   cursor: "Cursor",
   opencode: "OpenCode",
 };
@@ -253,7 +253,7 @@ export function UsageBar({
         agents.map(([agent, data]) => {
           // The short window first, then whatever the plan's long one is:
           // a week for Claude and Codex, the calendar month for Kimi and
-          // TAPIE. Reading the second one by name assumed every plan had the
+          // old TAPIE plan. Reading the second one by name assumed every plan had the
           // same shape.
           const fiveHour = data.windows.find((w) => w.key === "five_hour") ?? data.windows[0];
           const longer = data.windows.find((w) => w.key !== fiveHour?.key);

@@ -213,6 +213,8 @@ def test_websocket_relays_error_when_run_stream_raises(db_pool, postgres_dsn, mo
     ), patch(
         "apps.server.app.websocket.build_opencode_adapter", return_value=RaisingAdapter()
     ), patch(
+        "apps.server.app.websocket.build_ai_route_adapter", return_value=RaisingAdapter()
+    ), patch(
         "apps.server.app.websocket.build_transcript",
         return_value=TranscriptLogger(str(tmp_path)),
     ):
@@ -243,6 +245,8 @@ def test_websocket_accepts_another_prompt_after_turn_failure(db_pool, postgres_d
     ), patch(
         "apps.server.app.websocket.build_opencode_adapter", return_value=RaisingAdapter()
     ), patch(
+        "apps.server.app.websocket.build_ai_route_adapter", return_value=RaisingAdapter()
+    ), patch(
         "apps.server.app.websocket.build_transcript",
         return_value=TranscriptLogger(str(tmp_path)),
     ):
@@ -261,14 +265,14 @@ def test_websocket_accepts_another_prompt_after_turn_failure(db_pool, postgres_d
 
 def test_websocket_sends_error_frame_when_build_adapter_raises(postgres_dsn, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", postgres_dsn)
-    mock_build_adapter = Mock(side_effect=RuntimeError("ANTHROPIC_API_KEY_SAVED is not set"))
+    mock_build_adapter = Mock(side_effect=RuntimeError("ANTHROPIC_API_KEY is not set"))
     with patch("apps.server.app.websocket.build_adapter", mock_build_adapter):
         with TestClient(app) as client:
             with client.websocket_connect("/ws/chat") as ws:
                 ws.receive_json()  # thread_id
                 event = ws.receive_json()
                 assert event["type"] == "error"
-                assert "ANTHROPIC_API_KEY_SAVED" in event["text"]
+                assert "ANTHROPIC_API_KEY" in event["text"]
                 with pytest.raises(WebSocketDisconnect) as exc_info:
                     ws.receive_text()
     assert exc_info.value.code == 1011

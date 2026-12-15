@@ -21,8 +21,7 @@ export const AGENT_LABELS: Record<Agent, string> = {
   claude: "Claude Code",
   codex: "Codex",
   kimi: "Kimi Code",
-  // The same CLI as claude, billed to a key instead of the subscription.
-  tapie: "TAPIE",
+  tapie: "AI Route",
   cursor: "Cursor",
   // One CLI in front of many providers, so a rung naming it is only half an
   // answer: the model it carries is the other half.

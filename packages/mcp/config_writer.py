@@ -96,6 +96,7 @@ def write_opencode_mcp_config(
     servers: Sequence[ResolvedServer],
     state_dir: os.PathLike | str,
     opencode_home: os.PathLike | str,
+    providers: dict | None = None,
 ) -> Path:
     """Writes the overlay config OPENCODE_CONFIG points at, and returns it.
 
@@ -121,6 +122,8 @@ def write_opencode_mcp_config(
             for server in servers
         },
     }
+    if providers:
+        payload["providers"] = providers
     path = Path(opencode_home) / ".config" / "opencode"
     path.mkdir(parents=True, exist_ok=True)
     return atomic.write_text(path / "ana.json", json.dumps(payload, indent=2))

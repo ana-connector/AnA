@@ -75,7 +75,7 @@ missing entry closes the WebSocket with code 1008 and the UI just shows
 
 | Variable | Meaning |
 |---|---|
-| `CLAUDE_AUTH_MODE` | Starting auth mode for the `claude` agent: `pro` (subscription login in `~/.claude`) or `api` (`TAPIE_API_KEY`). Unset means `api`, so set `pro` unless you use TAPIE |
+| `CLAUDE_AUTH_MODE` | Authentication mode for `claude`: `pro` (subscription login) or `api` (`ANTHROPIC_API_KEY`). Unset means `api`, so set `pro` for the subscription |
 | `CLAUDE_MODEL`, `CLAUDE_EFFORT` | Optional pins; blank = CLI default |
 | `CODEX_MODEL`, `CODEX_EFFORT` | Optional pins for `codex`; blank = CLI default |
 | `KIMI_MODEL`, `KIMI_EFFORT` | Optional pins for `kimi`; blank = CLI default |
@@ -85,6 +85,8 @@ missing entry closes the WebSocket with code 1008 and the UI just shows
 | `NEXT_PUBLIC_WS_URL` | Full WebSocket URL override; blank = derived from the page's own host |
 | `NEXT_PUBLIC_WS_PORT` | Port used by that derivation (default `8100`) |
 | `POSTGRES_PASSWORD`, `DATABASE_URL` | Memory/checkpoint database |
+
+The server image includes tested Codex and OpenCode CLI versions. The Compose `cli-updater` service checks npm for stable releases every six hours, validates required CLI flags, and switches the shared binaries. Failed downloads or checks leave the previous version in use. Check `docker compose logs cli-updater` for updates. Start both `server` and `cli-updater` to enable automatic updates.
 
 Both CLIs are run auto-approved by default (`--dangerously-skip-permissions`
 for `claude`, `--dangerously-bypass-approvals-and-sandbox` for `codex`), so
@@ -190,7 +192,7 @@ what actually bounds it.
 | `ANA_BRANCHES` | Feature branches (default `on`). `off` disables "add branch" with the reason and puts this deployment back to one lead agent per folder; branches that already exist keep working, since they are ordinary workspace rows. Read per call, so it can be flipped without a restart |
 | `ANA_ROUTING_RULES` | Path to the routing rules (default `config/routing.yaml`) |
 | `ANA_FIVE_HOUR_TOKEN_BUDGET` / `ANA_WEEKLY_TOKEN_BUDGET` / `ANA_MONTHLY_TOKEN_BUDGET` | Budgets the status bar estimates against when the CLI reports no window of its own. Per agent: `ANA_<AGENT>_FIVE_HOUR_TOKEN_BUDGET`, `_WEEKLY_`, `_MONTHLY_` |
-| `ANA_TAPIE_FIVE_HOUR_USD_BUDGET` / `ANA_TAPIE_MONTHLY_USD_BUDGET` | TAPIE is capped in dollars, not tokens: $50 rolling over five hours and $1500 a month by default |
+| `AI_ROUTE_API_KEY` / `AI_ROUTE_BASE_URL` | AI Route key and optional endpoint override. Default: `https://aiapi.hoj.kr/api/v1` |
 | `ANA_BACKGROUND_TURNS` | `off` ties a turn's life to the connection that asked for it (the old behavior); anything else keeps it running when the browser leaves |
 | `ANA_RUNNER_IDLE_SECONDS` | How long a conversation's runner — queue, gate token, CLI subprocesses — is kept after the last browser detaches and nothing is running (default 900) |
 | `ANA_PLANNER_TIMEOUT_SECONDS` | How long a planning call may produce *nothing* before ANA moves to the next rung (default 60). It is a silence budget, not a wall clock: a lead still streaming its plan is left alone |
@@ -397,36 +399,23 @@ transcript all work exactly as they do for a typed turn.
 - **A failed run reschedules.** The reason is kept on the row where the list
   shows it; a job that could not run once is not a job that should stop.
 
-### TAPIE, the fourth agent
+### AI Route agent
 
-`tapie` is the Claude Code CLI again — the same binary, the same adapter, the
-same behaviour — authenticated with a key against TAPIE's endpoint instead of
-the Pro subscription. It is a separate agent rather than a mode on `claude`
-because routing only ever asks "which account still has room", and these two
-bill against different ones.
+The existing `tapie` agent slot now uses [AI Route](https://aiapi.hoj.kr/developers).
+Its internal ID stays unchanged to preserve saved routing rules and conversations;
+the UI displays AI Route. Register `AI_ROUTE_API_KEY` in the environment or in
+Settings → Secrets. The old `TAPIE_API_KEY` is never sent to this provider.
 
-| Variable | Meaning |
-| --- | --- |
-| `TAPIE_API_KEY` | The key. `ANTHROPIC_API_KEY_SAVED` is still read, because that is where it lived before this had a name |
-| `TAPIE_BASE_URL` | Endpoint (default `https://panel.tapie.kr/api/claude-code`) |
+AI Route exposes OpenAI-compatible Chat Completions. AnA connects it through
+the OpenCode runtime to retain file and shell tools and native session resume.
+Available chat models come from `/models`; the default is `auto`. Without a key,
+the agent is skipped. `CLAUDE_AUTH_MODE=api` is separate and requires
+`ANTHROPIC_API_KEY`.
 
-- **Unset means three agents, not a broken fourth.** Without a key the adapter
-  is skipped at startup; a ladder rung that names it reports which variable is
-  missing rather than `KeyError('tapie')`.
-- **The failover chain treats it as Claude's neighbour**: a Claude rung that
-  hits its limit lands on TAPIE before another CLI, because the same CLI on
-  another account keeps the conversation's session and needs no handoff brief.
-- **It fails more often than a subscription does**, being a key against someone
-  else's endpoint, so the status bar turns its mark red when its last attempt
-  errored and clears it when it answers again.
-- **It is capped in dollars**: $50 rolling over five hours, $1500 a calendar
-  month. Its bars are the cost the CLI reported against those caps, not tokens
-  against a guessed budget — and the tooltip says the spend, because that is
-  the number you actually watch on a metered key. Kimi's second window is the
-  calendar month too. Windows are per agent now (`packages/observability/
-  limits.py`), and a ladder rung can only point at a window its CLI has.
-- `claude` itself stays on the subscription. The auth-mode switch that used to
-  live in the settings page is gone: the choice is now a rung in the ladder.
+AI Route quotas are category-specific and measured in credits. The former
+TAPIE dollar caps no longer apply; category-specific quota bars are not yet
+available. OpenCode's file and shell calls do not pass a pre-use approval hook,
+so the workspace container is the enforcement boundary.
 
 ### Answering from a phone (Discord)
 

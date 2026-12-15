@@ -23,11 +23,11 @@ def test_pro_mode_strips_api_env_vars():
 
 
 def test_api_mode_injects_billing_env_vars():
-    base_env = {"PATH": "/usr/bin", "ANTHROPIC_API_KEY_SAVED": "test-key-value"}
+    base_env = {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "test-key-value"}
     env = EnvBuilder("api").build(base_env)
     assert env["ANTHROPIC_API_KEY"] == "test-key-value"
     assert env["ANTHROPIC_AUTH_TOKEN"] == "test-key-value"
-    assert env["ANTHROPIC_BASE_URL"] == "https://panel.tapie.kr/api/claude-code"
+    assert "ANTHROPIC_BASE_URL" not in env
 
 
 def test_api_mode_without_saved_key_raises():
@@ -86,7 +86,7 @@ def test_database_url_is_stripped_from_pro_mode_env():
 def test_database_url_is_stripped_from_api_mode_env():
     base_env = {
         "PATH": "/usr/bin",
-        "ANTHROPIC_API_KEY_SAVED": "test-key-value",
+        "ANTHROPIC_API_KEY": "test-key-value",
         "DATABASE_URL": "postgresql://postgres:secret@postgres:5432/ana",
     }
     env = EnvBuilder("api").build(base_env)

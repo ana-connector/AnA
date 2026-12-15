@@ -79,9 +79,10 @@ cd apps/web && NEXT_PUBLIC_WS_PORT=8100 npm run dev -- -p 3005 -H 0.0.0.0
 
 | 변수                                | 의미                                                                                                                                                                    |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CLAUDE_AUTH_MODE`                  | `claude` 에이전트의 시작 인증 모드: `pro`(`~/.claude`의 구독 로그인) 또는 `api`(`TAPIE_API_KEY`). 설정하지 않으면 `api`이므로, TAPIE를 쓰지 않는다면 `pro`로 설정하세요 |
+| `CLAUDE_AUTH_MODE`                  | `claude` 에이전트의 인증 모드: `pro`(구독 로그인) 또는 `api`(`ANTHROPIC_API_KEY`). 설정하지 않으면 `api`이므로, 구독을 쓴다면 `pro`로 설정하세요 |
 | `CLAUDE_MODEL`, `CLAUDE_EFFORT`     | 선택적 고정값. 비우면 CLI 기본값                                                                                                                                        |
 | `CODEX_MODEL`, `CODEX_EFFORT`       | `codex`의 선택적 고정값. 비우면 CLI 기본값                                                                                                                              |
+
 | `KIMI_MODEL`, `KIMI_EFFORT`         | `kimi`의 선택적 고정값. 비우면 CLI 기본값                                                                                                                               |
 | `CODEX_SANDBOX`                     | `read-only` \| `workspace-write` \| `danger-full-access`. 비우면 `--dangerously-bypass-approvals-and-sandbox`                                                           |
 | `ANA_WORKSPACE_DIR`                 | 두 CLI가 작업하는 디렉터리                                                                                                                                              |
@@ -89,6 +90,8 @@ cd apps/web && NEXT_PUBLIC_WS_PORT=8100 npm run dev -- -p 3005 -H 0.0.0.0
 | `NEXT_PUBLIC_WS_URL`                | WebSocket URL 전체 재정의. 비우면 페이지 자신의 호스트에서 유도                                                                                                         |
 | `NEXT_PUBLIC_WS_PORT`               | 위 유도에 쓰는 포트 (기본값 `8100`)                                                                                                                                     |
 | `POSTGRES_PASSWORD`, `DATABASE_URL` | 메모리/체크포인트 데이터베이스                                                                                                                                          |
+
+Codex와 OpenCode CLI는 서버 이미지에 검증된 버전이 포함됩니다. Compose의 `cli-updater` 서비스가 6시간마다 npm의 최신 안정 버전을 확인하고, 필요한 실행 옵션을 검사한 뒤 공유 상태 볼륨의 실행 파일을 교체합니다. 다운로드나 검사에 실패하면 이전 버전을 유지합니다. 버전 확인과 갱신 상태는 `docker compose logs cli-updater`에서 볼 수 있습니다. `server`와 `cli-updater`를 함께 시작해야 자동 갱신이 동작합니다.
 
 두 CLI는 기본적으로 자동 승인 모드로 실행됩니다(`claude`는
 `--dangerously-skip-permissions`, `codex`는
@@ -195,7 +198,7 @@ API의 `GET /metrics`는 Prometheus 형식을 직접 제공하므로 다른 곳�
 | `ANA_BRANCHES`                                                                        | 기능 브랜치 (기본값 `on`). `off`면 「브랜치 추가」가 이유와 함께 비활성화되고, 폴더 하나에 대장 에이전트 하나로 돌아갑니다. 이미 있는 브랜치는 평범한 워크스페이스 행이므로 계속 동작합니다. 호출마다 읽으므로 재시작 없이 바꿀 수 있습니다                            |
 | `ANA_ROUTING_RULES`                                                                   | 라우팅 규칙 경로 (기본값 `config/routing.yaml`)                                                                                                                                                                                                                      |
 | `ANA_FIVE_HOUR_TOKEN_BUDGET` / `ANA_WEEKLY_TOKEN_BUDGET` / `ANA_MONTHLY_TOKEN_BUDGET` | CLI가 자체 윈도를 보고하지 않을 때 상태 바가 추정에 쓰는 예산. 에이전트별: `ANA_<AGENT>_FIVE_HOUR_TOKEN_BUDGET`, `_WEEKLY_`, `_MONTHLY_`                                                                                                                             |
-| `ANA_TAPIE_FIVE_HOUR_USD_BUDGET` / `ANA_TAPIE_MONTHLY_USD_BUDGET`                     | TAPIE는 토큰이 아니라 달러로 제한됩니다. 기본값은 5시간 롤링 $50, 월 $1500                                                                                                                                                                                           |
+| `AI_ROUTE_API_KEY` / `AI_ROUTE_BASE_URL`                                              | AI Route 키와 선택적 API 주소. 기본 주소는 `https://aiapi.hoj.kr/api/v1`                                                                                                                                                                                            |
 | `ANA_BACKGROUND_TURNS`                                                                | `off`면 턴의 수명을 요청한 연결에 묶습니다(예전 동작). 그 외에는 브라우저가 떠나도 계속 실행합니다                                                                                                                                                                   |
 | `ANA_RUNNER_IDLE_SECONDS`                                                             | 마지막 브라우저가 떠나고 실행 중인 것이 없을 때 대화의 러너(큐, 게이트 토큰, CLI 하위 프로세스)를 유지하는 시간 (기본값 900)                                                                                                                                         |
 | `ANA_PLANNER_TIMEOUT_SECONDS`                                                         | 계획 호출이 _아무것도_ 내놓지 않은 채 버틸 수 있는 시간. 지나면 ANA가 다음 단계로 넘어갑니다 (기본값 60). 벽시계가 아니라 침묵 예산이라, 계획을 계속 스트리밍하는 리드는 건드리지 않습니다                                                                           |
@@ -392,35 +395,23 @@ AnA 자체 체크아웃을 마운트하면 목록에 평범한 워크스페이�
 - **실패한 실행은 다시 예약됩니다.** 실패 이유는 목록에 보이도록 행에 남습니다.
   한 번 실행하지 못했다고 멈춰야 하는 작업은 아니기 때문입니다.
 
-### TAPIE, 네 번째 에이전트
+### AI Route 에이전트
 
-`tapie`는 다시 Claude Code CLI입니다. 같은 바이너리, 같은 어댑터, 같은 동작이지만
-Pro 구독 대신 키로 TAPIE 엔드포인트에 인증합니다. `claude`의 모드가 아니라 별도
-에이전트인 이유는, 라우팅이 묻는 것은 언제나 "어느 계정에 여유가 있는가"이고 이
-둘은 서로 다른 계정으로 과금되기 때문입니다.
+기존 `tapie` 에이전트 슬롯은 [AI Route](https://aiapi.hoj.kr/developers)로 교체되었습니다.
+저장된 라우팅 규칙과 대화 기록을 유지하려고 내부 ID는 `tapie`로 둡니다. 화면에는
+AI Route로 표시합니다. `AI_ROUTE_API_KEY`를 환경 변수 또는 설정 → 시크릿에 등록하세요.
+기존 `TAPIE_API_KEY`는 새 제공자에 전송되지 않습니다.
 
-| 변수             | 의미                                                                          |
-| ---------------- | ----------------------------------------------------------------------------- |
-| `TAPIE_API_KEY`  | 키. 이 이름이 생기기 전에 키가 있던 `ANTHROPIC_API_KEY_SAVED`도 계속 읽습니다 |
-| `TAPIE_BASE_URL` | 엔드포인트 (기본값 `https://panel.tapie.kr/api/claude-code`)                  |
+AI Route는 OpenAI 호환 Chat Completions를 제공합니다. AnA는 OpenCode 실행기를
+이 API에 연결해 파일·명령 도구와 대화 재개를 유지합니다. 계정에서 허용된 채팅
+모델은 `/models`에서 불러오고, 기본 모델은 `auto`입니다. 키가 없으면 이 에이전트를
+건너뜁니다. `CLAUDE_AUTH_MODE=api`는 별개의 Anthropic API 설정이며
+`ANTHROPIC_API_KEY`가 필요합니다.
 
-- **키가 없으면 고장 난 네 번째가 아니라 에이전트가 셋입니다.** 키가 없으면
-  시작할 때 어댑터를 건너뛰고, 이를 가리키는 래더 단계는 `KeyError('tapie')` 대신
-  어떤 변수가 빠졌는지 알려줍니다.
-- **페일오버 체인에서는 Claude의 이웃으로 취급합니다.** 한도에 걸린 Claude 단계는
-  다른 CLI보다 먼저 TAPIE로 넘어갑니다. 같은 CLI를 다른 계정으로 쓰면 대화 세션이
-  유지되어 핸드오프 요약이 필요 없기 때문입니다.
-- **구독보다 자주 실패합니다.** 남의 엔드포인트에 키로 붙기 때문입니다. 그래서
-  마지막 시도가 오류였으면 상태 바의 표시가 빨간색으로 바뀌고, 다시 응답하면
-  돌아옵니다.
-- **달러로 제한됩니다.** 5시간 롤링 $50, 달력 기준 월 $1500입니다. 막대는 추정
-  예산 대비 토큰이 아니라, CLI가 보고한 비용을 이 한도에 대비해 보여줍니다. 툴팁도
-  지출액을 보여줍니다. 종량제 키에서 실제로 지켜보는 숫자가 그것이기 때문입니다.
-  Kimi의 두 번째 윈도도 달력 기준 월입니다. 윈도는 이제 에이전트별이며
-  (`packages/observability/limits.py`), 래더 단계는 해당 CLI에 있는 윈도만
-  가리킬 수 있습니다.
-- `claude` 자체는 구독을 유지합니다. 설정 페이지에 있던 인증 모드 스위치는
-  없어졌고, 이 선택은 이제 래더의 한 단계입니다.
+AI Route의 한도는 계정과 모델 카테고리별 크레딧 단위입니다. 예전 TAPIE의 달러
+한도는 적용하지 않으며, 카테고리별 사용량 막대는 아직 제공하지 않습니다.
+OpenCode의 파일·명령 호출은 사전 승인 훅을 통과하지 않고, 워크스페이스
+컨테이너가 실행 경계가 됩니다.
 
 ### 휴대폰으로 답하기 (Discord)
 

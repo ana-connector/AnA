@@ -24,6 +24,10 @@ from packages.orchestrator.breaker import (
         "rate_limit_error",
         "Error: quota exceeded for this model",
         "server overloaded, try again",
+        "five_hour_limit_exceeded",
+        "weekly_limit_exceeded",
+        "model_not_in_plan",
+        "model_unavailable",
     ],
 )
 def test_usage_limit_texts_are_recognized(text):

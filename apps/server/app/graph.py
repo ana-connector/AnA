@@ -963,10 +963,24 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     session_ids: dict[str, Optional[str]] = (
         {} if refresh_cli_sessions else dict(state.get("session_ids") or {})
     )
+    # The `tapie` slot used Claude Code before switching to OpenCode/AI Route.
+    # Claude's UUID cannot be resumed by OpenCode, whose ids start with ses_.
+    # Drop only that legacy id; keep every other CLI's session intact.
+    legacy_tapie_session = session_ids.get("tapie") or (
+        state.get("session_id") if last_agent == "tapie" else None
+    )
+    migrated_tapie_session = bool(
+        legacy_tapie_session and not legacy_tapie_session.startswith("ses_")
+    )
+    if migrated_tapie_session:
+        session_ids.pop("tapie", None)
 
     # A fresh CLI session still needs recent conversation context, even when
     # it is the same agent whose stale session was discarded.
-    is_handoff = last_agent is not None and (last_agent != agent or refresh_cli_sessions)
+    is_handoff = last_agent is not None and (
+        last_agent != agent or refresh_cli_sessions
+        or (agent == "tapie" and migrated_tapie_session)
+    )
     with tracer.span(trace, name="prompt.handoff" if is_handoff else "prompt.rag"):
         if is_handoff:
             # Handoff turn: the incoming CLI has no idea what the other one just
@@ -1321,7 +1335,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 "The gate also applies its normal rules. Answer the user in Korean."
             )
 
-    if refresh_cli_sessions:
+    if refresh_cli_sessions or (agent == "tapie" and migrated_tapie_session):
         session_id = None
     elif agent in session_ids:
         session_id = session_ids[agent]
@@ -1644,8 +1658,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
         if usage_tracker is not None:
             # Estimated side of the status bar: what ANA has actually spent in
             # the rolling windows, per agent.
-            # Cost travels with the tokens: a dollar-capped plan (TAPIE) can
-            # only be measured against what the CLI said the turn cost.
+            # Preserve any CLI-reported cost alongside token accounting.
             usage_tracker.record_tokens(
                 used_rung.agent, turn_tokens, usd=float(cost_usd or 0.0)
             )

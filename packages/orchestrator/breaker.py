@@ -49,6 +49,11 @@ _USAGE_LIMIT_PATTERNS = (
     r"usage credits",
     r"too many requests",
     r"429",
+    r"five_hour_limit_exceeded",
+    r"weekly_limit_exceeded",
+    r"concurrent_session_limit",
+    r"model_not_in_plan",
+    r"model_unavailable",
     r"overloaded",
     r"resource[_ ]exhausted",
 )
@@ -132,12 +137,10 @@ def rate_limit_exceeded(usage: Optional[dict], threshold: float) -> bool:
 def build_chain(preferred_agent: str, preferred_mode: Optional[str]) -> list[Rung]:
     """The order to try, starting from what the user asked for.
 
-    TAPIE comes before Codex: it is the same CLI on a different account, so
-    the cheapest way out of a limit is usually the same CLI billed elsewhere.
-    Another CLI is last because switching costs the conversation its native
-    session and needs a handoff brief.
+    The persisted `tapie` rung now uses AI Route via OpenCode. Switching
+    between any two rungs may need a handoff brief because sessions differ.
 
-    `preferred_mode` is vestigial — the API-key path is the `tapie` agent now
+    `preferred_mode` is vestigial — the AI Route path is the `tapie` agent now
     — and is accepted so existing callers keep working."""
     if preferred_agent == CODEX:
         # Nothing to re-auth on the Codex side, so the rungs below it are the
@@ -159,8 +162,7 @@ def build_chain(preferred_agent: str, preferred_mode: Optional[str]) -> list[Run
             Rung(OPENCODE),
         ]
     if preferred_agent == TAPIE:
-        # TAPIE is the same CLI on a key; the subscription is the nearest
-        # place to land, for the same reason it is TAPIE's neighbour below.
+        # AI Route and Claude keep separate native sessions.
         return [
             Rung(TAPIE), Rung(CLAUDE), Rung(CODEX), Rung(KIMI), Rung(CURSOR),
             Rung(OPENCODE),

@@ -10,6 +10,7 @@ model turn. Codex still comes off its rollout log for free.
 | Cursor | Connect `GetCurrentPeriodUsage` with `~/.config/cursor/auth.json` |
 | Kimi   | `GET /usages` with refreshed `~/.kimi-code/credentials` |
 | Codex  | rollout `rate_limits` under CODEX_HOME |
+| AI Route | `GET /api/v1/me/usage` with AI_ROUTE_API_KEY |
 | OpenCode | none — the CLI publishes no usage or quota API, so it has no window to sync (see packages/observability/limits.py) |
 
 `ANA_USAGE_PROBE=on` keeps the Claude stream probe as a fallback when the
@@ -24,6 +25,7 @@ from packages.observability.claude_usage import fetch_rate_limits as fetch_claud
 from packages.observability.codex_usage import read_rate_limits as read_codex_rate_limits
 from packages.observability.cursor_usage import fetch_rate_limits as fetch_cursor_limits
 from packages.observability.kimi_usage import fetch_rate_limits as fetch_kimi_limits
+from packages.observability.ai_route_usage import fetch_rate_limits as fetch_ai_route_limits
 
 PROBE_PROMPT = "Reply with exactly: ok"
 DEFAULT_PROBE_TIMEOUT_SECONDS = 60.0
@@ -169,12 +171,30 @@ def _tokens(usage: Optional[dict]) -> int:
     )
 
 
-async def sync_usage(tracker, adapter_factory: Callable) -> list[dict]:
+def sync_ai_route(tracker, key: str) -> dict:
+    try:
+        windows = fetch_ai_route_limits(key)
+    except Exception as exc:  # noqa: BLE001
+        return {"agent": "tapie", "refreshed": False, "reason": str(exc)}
+    if not windows:
+        return {
+            "agent": "tapie",
+            "refreshed": False,
+            "reason": "AI Route /me/usage를 읽지 못했습니다",
+        }
+    tracker.record_reported_windows("tapie", windows)
+    return {"agent": "tapie", "refreshed": True, "source": "GET /me/usage",
+            "cost_usd": 0.0, "tokens": 0}
+
+
+async def sync_usage(tracker, adapter_factory: Callable, *, ai_route_key: str = "") -> list[dict]:
     """Every configured CLI. Cheap HTTP / disk first; Claude probe last."""
     results = [
         sync_codex(tracker),
         sync_cursor(tracker),
         sync_kimi(tracker),
-        await sync_claude(tracker, adapter_factory),
     ]
+    if ai_route_key:
+        results.append(sync_ai_route(tracker, ai_route_key))
+    results.append(await sync_claude(tracker, adapter_factory))
     return results

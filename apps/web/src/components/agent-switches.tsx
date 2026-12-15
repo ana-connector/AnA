@@ -9,7 +9,7 @@ import {
   KimiIcon,
   OpenAIIcon,
   OpenCodeIcon,
-  TapieIcon,
+  AiRouteIcon,
 } from "@/components/agent-icons";
 import { AGENT_LABELS } from "@/components/ui/agent-toggle";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -21,7 +21,7 @@ const AGENT_ICON: Record<string, (props: { className?: string }) => React.ReactE
   claude: ClaudeIcon,
   codex: OpenAIIcon,
   kimi: KimiIcon,
-  tapie: TapieIcon,
+  tapie: AiRouteIcon,
   cursor: CursorIcon,
   opencode: OpenCodeIcon,
 };
@@ -32,7 +32,7 @@ const AGENT_NOTE: Record<string, string> = {
   claude: "Claude Pro 구독 로그인",
   codex: "~/.codex 로그인 · 기본 에이전트",
   kimi: "~/.kimi-code 로그인",
-  tapie: "TAPIE_API_KEY",
+  tapie: "AI_ROUTE_API_KEY · AI Route",
   cursor: "~/.config/cursor 로그인",
   opencode: "opencode providers 로그인 · 한도 API 없음",
 };

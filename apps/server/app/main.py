@@ -47,6 +47,7 @@ from packages.observability.claude_usage import fetch_rate_limits as fetch_claud
 from packages.observability.codex_usage import read_rate_limits as read_codex_rate_limits
 from packages.observability.cursor_usage import fetch_rate_limits as fetch_cursor_limits
 from packages.observability.kimi_usage import fetch_rate_limits as fetch_kimi_limits
+from packages.observability.ai_route_usage import fetch_rate_limits as fetch_ai_route_limits
 from packages.observability.limits import UsageTracker
 from packages.orchestrator.containers import containers_enabled, parse_ports, stop_workspace
 from packages.orchestrator.handoff import AGENTS
@@ -684,8 +685,20 @@ async def run_schedule_now(request: Request, schedule_id: str) -> dict:
     return {"status": "started", "id": schedule_id}
 
 
+async def _ai_route_key(request: Request) -> str:
+    """The AI Route key from the environment, else from the stored secrets."""
+    from packages.governance.secrets import load_secrets
+
+    key = os.environ.get("AI_ROUTE_API_KEY", "")
+    if not key:
+        with contextlib.suppress(Exception):
+            secrets = await load_secrets(request.app.state.pool, request.app.state.secret_cipher)
+            key = next((item.value for item in secrets if item.name == "AI_ROUTE_API_KEY"), "")
+    return key
+
+
 @app.get("/routing")
-async def routing_rules() -> dict:
+async def routing_rules(request: Request) -> dict:
     """The ladder as data, plus what a rung may say.
 
     The editor used to be a YAML text box, which asked the person changing one
@@ -699,11 +712,19 @@ async def routing_rules() -> dict:
         for rung in rungs:
             if rung.get("model"):
                 used.setdefault(rung["agent"], []).append(rung["model"])
+    ai_route_key = await _ai_route_key(request)
+    models = await asyncio.to_thread(model_catalog, used, ai_route_key=ai_route_key)
+    # A saved TAPIE/AI Route model can outlive the account's plan. Show the
+    # effective choice so the editor does not offer an unusable auto model.
+    for rungs in [rules["lead"], *rules["workers"].values()]:
+        for rung in rungs:
+            if rung["agent"] == "tapie" and rung["model"] not in models["tapie"]:
+                rung["model"] = models["tapie"][0]
     return {
         **rules,
         "agents": list(AGENTS),
         "efforts": {agent: list(levels) for agent, levels in EFFORTS.items()},
-        "models": model_catalog(used),
+        "models": models,
         # Every window name a rung may use, and which agent actually has
         # which: a rung pointing at a window its CLI does not have would never
         # be left, so the editor offers only the real ones.
@@ -713,7 +734,10 @@ async def routing_rules() -> dict:
             {"key": "monthly", "label": "이번 달"},
         ],
         "windows_by_agent": {
-            agent: [spec.key for spec in windows_for(agent)] for agent in AGENTS
+            # AI Route rungs still drop `until` (saved TAPIE YAML carries old
+            # dollar-cap thresholds), so its display windows are not offered.
+            agent: [] if agent == "tapie" else [spec.key for spec in windows_for(agent)]
+            for agent in AGENTS
         },
         # A rung naming a switched-off CLI is kept rather than dropped — the
         # rules outlive the switch — so the editor needs to know which ones
@@ -862,6 +886,10 @@ async def usage(request: Request) -> dict:
         "cursor": fetch_cursor_limits,
         "kimi": fetch_kimi_limits,
     }
+    if "tapie" in allowed:
+        key = await _ai_route_key(request)
+        if key:
+            sources["tapie"] = lambda: fetch_ai_route_limits(key)
     wanted = [(agent, read) for agent, read in sources.items() if agent in allowed]
     # Together rather than one after another: four providers in series is four
     # round trips of waiting on the first poll after a restart.
@@ -894,6 +922,7 @@ async def sync_usage_now(request: Request) -> dict:
     results = await sync_usage(
         request.app.state.usage_tracker,
         lambda: build_adapter(role="lead"),
+        ai_route_key=await _ai_route_key(request),
     )
     return {"synced": results, "agents": request.app.state.usage_tracker.snapshot()}
 

@@ -237,7 +237,7 @@ def discover_opencode_models() -> tuple[str, ...]:
     return _discovered("opencode", _load_opencode_models, OPENCODE_FALLBACK)
 
 
-def model_catalog(used: Optional[dict[str, list[str]]] = None) -> dict[str, list[str]]:
+def model_catalog(used: Optional[dict[str, list[str]]] = None, *, ai_route_key: str = "") -> dict[str, list[str]]:
     """Model names per agent, in the order a picker should show them.
 
     `used` is what the current rules already name, per agent: those go first,
@@ -258,10 +258,13 @@ def model_catalog(used: Optional[dict[str, list[str]]] = None) -> dict[str, list
             except Exception:  # noqa: BLE001 - keep the page, lose one list
                 logger.info("model discovery failed for %s", agent, exc_info=True)
                 discovered[agent] = []
+    from packages.adapters.ai_route import available_models
+
+    ai_route_names = [f"airoute/{item['id']}" for item in available_models(ai_route_key)] if ai_route_key else []
     catalog = {
         "claude": list(CLAUDE_MODELS),
-        # The same CLI, so the same models; the account is what differs.
-        "tapie": list(CLAUDE_MODELS),
+        # Keep the persisted agent ID while asking AI Route for this account's models.
+        "tapie": ai_route_names or ["airoute/auto"],
         "codex": list(CODEX_MODELS),
         "kimi": discovered["kimi"] or list(KIMI_FALLBACK),
         "cursor": discovered["cursor"] or list(CURSOR_FALLBACK),
@@ -270,6 +273,10 @@ def model_catalog(used: Optional[dict[str, list[str]]] = None) -> dict[str, list
     for agent, names in (used or {}).items():
         known = catalog.setdefault(agent, [])
         for name in names:
+            if agent == "tapie" and name in CLAUDE_MODELS:
+                continue  # old TAPIE rules now run AI Route's default model
+            if agent == "tapie" and ai_route_names and name not in ai_route_names:
+                continue  # this account's catalog excludes models outside its plan
             if name and name not in known:
                 known.insert(0, name)
     return catalog

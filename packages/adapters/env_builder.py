@@ -17,20 +17,15 @@ class EnvBuilder:
             env.pop("ANTHROPIC_AUTH_TOKEN", None)
             env.pop("ANTHROPIC_BASE_URL", None)
         else:
-            # TAPIE: the same CLI, authenticated with a key against its own
-            # endpoint instead of the Pro subscription. ANTHROPIC_API_KEY_SAVED
-            # is still read, because that is where the key lived before this
-            # mode had a name of its own.
-            api_key = env.get("TAPIE_API_KEY") or env.get("ANTHROPIC_API_KEY_SAVED")
+            # Claude's API mode uses an Anthropic key. AI Route is a separate
+            # OpenAI-compatible agent and must never inherit this credential.
+            api_key = env.get("ANTHROPIC_API_KEY")
             if not api_key:
                 raise RuntimeError(
-                    "TAPIE_API_KEY is not set; cannot build the TAPIE environment"
+                    "ANTHROPIC_API_KEY is not set; cannot build Claude API mode"
                 )
             env["ANTHROPIC_API_KEY"] = api_key
             env["ANTHROPIC_AUTH_TOKEN"] = api_key
-            env["ANTHROPIC_BASE_URL"] = (
-                env.get("TAPIE_BASE_URL") or "https://panel.tapie.kr/api/claude-code"
-            )
         # The auto-approved agent subprocess (run with
         # --dangerously-skip-permissions) has no legitimate need for direct
         # database access; leaving DATABASE_URL in its environment would
@@ -136,7 +131,7 @@ def default_opencode_model_from_settings() -> str | None:
 
 def default_opencode_effort_from_settings() -> str | None:
     """Reads OPENCODE_VARIANT (OPENCODE_EFFORT is accepted too, because that is
-    what the other CLIs call it). None means: no --variant flag."""
+    what the other CLIs call it). None means: no model #variant suffix."""
     return (
         os.environ.get("OPENCODE_VARIANT") or os.environ.get("OPENCODE_EFFORT") or None
     )

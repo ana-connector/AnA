@@ -14,6 +14,10 @@ def _event(event_type: str, **payload) -> dict:
 
 
 def main() -> None:
+    if os.environ.get("FAKE_OPENCODE_MISSING_SESSION") and "--session" in sys.argv:
+        sys.stderr.write("\033[91m\033[1mError: \033[0mSession not found\n")
+        raise SystemExit(1)
+
     if os.environ.get("FAKE_OPENCODE_ERROR"):
         events = [
             _event(

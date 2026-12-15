@@ -15,7 +15,7 @@ import {
   KimiIcon,
   OpenAIIcon,
   OpenCodeIcon,
-  TapieIcon,
+  AiRouteIcon,
 } from "@/components/agent-icons";
 import { AGENT_LABELS } from "@/components/ui/agent-toggle";
 import { ModelPicker } from "@/components/model-picker";
@@ -62,7 +62,7 @@ const AGENT_ICON: Record<string, (props: { className?: string }) => React.ReactE
   claude: ClaudeIcon,
   codex: OpenAIIcon,
   kimi: KimiIcon,
-  tapie: TapieIcon,
+  tapie: AiRouteIcon,
   cursor: CursorIcon,
   opencode: OpenCodeIcon,
 };

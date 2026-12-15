@@ -112,7 +112,7 @@ _HOST_TOOL_MOUNTS = (
     ("ANA_HOST_ANDROID_SDK", "ro"),
     ("ANA_HOST_JAVA_HOME", "ro"),
 )
-_BASE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+_BASE_PATH = "/home/ana/.ana/cli/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 def default_tool_mounts() -> tuple[str, ...]:

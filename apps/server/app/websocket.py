@@ -17,6 +17,13 @@ from packages.adapters.opencode import (
     OpenCodeAdapter,
     default_executable as opencode_executable,
 )
+from packages.adapters.ai_route import (
+    AiRouteAdapter,
+    api_key as ai_route_api_key,
+    available_models as ai_route_models,
+    model_for_account as ai_route_model,
+    provider_config as ai_route_provider,
+)
 from packages.adapters.kimi import KimiAdapter, default_executable as kimi_executable
 from packages.adapters.env_builder import (
     EnvBuilder,
@@ -161,14 +168,9 @@ def build_adapter(
     role: str = "lead",
     scope: Optional[Scope] = None,
 ):
-    # "pro" unless the caller asks for the key path explicitly (that caller is
-    # the `tapie` agent). The stored setting is still honoured so an existing
-    # installation that ran on the key keeps working.
+    # Claude's own subscription/API setting is independent of AI Route.
     mode = auth_mode or read_auth_mode()
-    # Registered secrets are part of the environment the builder reads, not
-    # something layered on afterwards: TAPIE's key is a secret like any other,
-    # and a builder that only looked at os.environ refused to build the agent
-    # whose key had just been entered in the secrets page.
+    # Registered secrets must be present when the environment is built.
     env = EnvBuilder(mode).build({**os.environ, **(extra_env or {})})
     # They stay as environment variables so the agent can use a credential
     # without it ever appearing in a chat message — and so the gate's leak
@@ -467,6 +469,73 @@ def build_opencode_adapter(
         model=model or default_opencode_model_from_settings(),
         effort=effort or default_opencode_effort_from_settings(),
         command_prefix=command_prefix,
+        system_prompt=with_instructions(
+            with_catalog(system_prompt_for("opencode", role), role, mcp_servers), scope
+        ),
+    )
+
+
+def build_ai_route_adapter(
+    gate_token: Optional[str] = None,
+    extra_env: Optional[dict] = None,
+    workspace_dir: Optional[str] = None,
+    command_prefix: Optional[list] = None,
+    model: Optional[str] = None,
+    effort: Optional[str] = None,
+    role: str = "lead",
+    scope: Optional[Scope] = None,
+) -> AiRouteAdapter:
+    """The old `tapie` slot, now backed by AI Route's Chat Completions API."""
+    env = build_opencode_env()
+    env.update(extra_env or {})
+    key = ai_route_api_key(env)
+    env["AI_ROUTE_API_KEY"] = key
+    env["ANA_GATE_ROLE"] = role
+    env.update((scope or Scope()).to_env())
+    home = prepare_opencode_home(
+        os.path.join(ANA_STATE_DIR, "ai_route_home"), OPENCODE_SOURCE_DATA
+    )
+    env["HOME"] = str(home)
+    env["XDG_DATA_HOME"] = str(home / ".local" / "share")
+    env["XDG_CONFIG_HOME"] = str(home / ".config")
+    env["OPENCODE_CONFIG_DIR"] = str(home / ".config" / "opencode")
+    env["OPENCODE_CONFIG"] = str(home / ".config" / "opencode" / "ana.json")
+    if gate_token is not None and gate_enabled():
+        env = with_gate(env, GATE_URL, gate_token)
+    models = ai_route_models(key)
+    selected = ai_route_model(model, models)
+    if not models:
+        # During catalog outages keep an explicitly selected model usable;
+        # otherwise let the API report the actual account/plan error.
+        models = ({"id": selected.split("/", 1)[1]},)
+    mcp_servers = opencode_mcp(
+        role, str(home), env=env, workspace_dir=workspace_dir or WORKSPACE_DIR,
+        check_command=not command_prefix, providers=ai_route_provider(models),
+    )
+    if command_prefix and command_prefix[:2] == ["docker", "exec"]:
+        # docker exec does not inherit the server's secret environment.
+        prefix = []
+        index = 0
+        forwarded = ("AI_ROUTE_API_KEY=", "OPENCODE_CONFIG=", "OPENCODE_CONFIG_DIR=",
+                     "HOME=", "XDG_DATA_HOME=", "XDG_CONFIG_HOME=")
+        while index < len(command_prefix):
+            if (command_prefix[index] == "-e" and index + 1 < len(command_prefix)
+                    and command_prefix[index + 1].startswith(forwarded)):
+                index += 2
+                continue
+            prefix.append(command_prefix[index])
+            index += 1
+        prefix[-1:-1] = ["-e", f"AI_ROUTE_API_KEY={key}",
+                         "-e", f"OPENCODE_CONFIG={env['OPENCODE_CONFIG']}",
+                         "-e", f"OPENCODE_CONFIG_DIR={env['OPENCODE_CONFIG_DIR']}",
+                         "-e", f"HOME={env['HOME']}",
+                         "-e", f"XDG_DATA_HOME={env['XDG_DATA_HOME']}",
+                         "-e", f"XDG_CONFIG_HOME={env['XDG_CONFIG_HOME']}"]
+        command_prefix = prefix
+    return AiRouteAdapter(
+        workspace_dir=workspace_dir or WORKSPACE_DIR,
+        env=env, executable=opencode_executable(), model=selected,
+        effort=effort, command_prefix=command_prefix, catalog_models=models,
         system_prompt=with_instructions(
             with_catalog(system_prompt_for("opencode", role), role, mcp_servers), scope
         ),
@@ -901,16 +970,17 @@ def _replacement_lead_adapters(
             replacements[name] = build_cursor_adapter(gate_token, **options)
         elif name == "opencode":
             replacements[name] = build_opencode_adapter(gate_token, **options)
-        elif name == "claude" or name == "tapie" or name.startswith("claude/"):
-            mode = "api" if name == "tapie" else name.split("/", 1)[1] if "/" in name else None
+        elif name == "tapie":
+            if secret_env.get("AI_ROUTE_API_KEY") or os.environ.get("AI_ROUTE_API_KEY"):
+                replacements[name] = build_ai_route_adapter(gate_token, **options)
+        elif name == "claude" or name.startswith("claude/"):
+            mode = name.split("/", 1)[1] if "/" in name else None
             try:
                 replacements[name] = build_adapter(
                     gate_token, auth_mode=mode, **options
                 )
             except Exception:
-                if name != "tapie":
-                    raise
-                # Removing TAPIE's key should remove that optional adapter.
+                raise
     return replacements
 
 
@@ -1063,21 +1133,19 @@ async def _build_runner(
                 if built
             }
         )
-        # TAPIE is the same CLI on a key rather than the subscription. Built
-        # here so a rung that names it costs nothing extra at turn time, and
-        # skipped without comment when no key is configured: an installation
-        # without one simply has three agents, not a broken fourth.
-        if "tapie" in allowed:
-            try:
-                adapters["tapie"] = build_adapter(
-                    gate_session.token,
-                    auth_mode="api",
-                    extra_env=secret_env,
-                    workspace_dir=workspace_dir,
-                    command_prefix=prefix,
-                )
-            except Exception:  # noqa: BLE001 - no key configured
-                pass
+        # Keep the persisted `tapie` identity; its provider is now AI Route.
+        if "tapie" in allowed and (secret_env.get("AI_ROUTE_API_KEY") or os.environ.get("AI_ROUTE_API_KEY")):
+            adapters["tapie"] = build_ai_route_adapter(
+                gate_session.token,
+                extra_env=secret_env,
+                workspace_dir=workspace_dir,
+                command_prefix=(
+                    exec_prefix(container_spec, env={
+                        "ANA_GATE_URL": CONTAINER_GATE_URL,
+                        "ANA_GATE_TOKEN": gate_session.token,
+                    }) if container_spec is not None else None
+                ),
+            )
     except Exception:
         # Nothing to attach to: drop the token and let the caller report it.
         gate_registry.unregister(gate_session.token)
@@ -1128,10 +1196,23 @@ async def _build_runner(
                         }) if container_spec is not None else None
                     ),
                 )
+            elif agent == "tapie":
+                chosen = build_ai_route_adapter(
+                    gate_session.token,
+                    extra_env=secret_env,
+                    workspace_dir=workspace_dir,
+                    model=model,
+                    effort=effort,
+                    command_prefix=(
+                        exec_prefix(container_spec, env={
+                            "ANA_GATE_URL": CONTAINER_GATE_URL,
+                            "ANA_GATE_TOKEN": gate_session.token,
+                        }) if container_spec is not None else None
+                    ),
+                )
             else:
                 chosen = build_adapter(
                     gate_session.token,
-                    auth_mode="api" if agent == "tapie" else None,
                     extra_env=secret_env,
                     workspace_dir=workspace_dir,
                     model=model,
@@ -1142,8 +1223,14 @@ async def _build_runner(
         # Assigned even when None: the value is what this rung asked for, and
         # leaving the previous call's setting in place is how the planning
         # call's cheap effort used to leak into the answer.
-        chosen.model = model
-        chosen.effort = effort
+        if agent == "tapie":
+            if isinstance(chosen, AiRouteAdapter):
+                chosen.select_model(model)
+            elif model:
+                chosen.model = model if model.startswith("airoute/") else f"airoute/{model}"
+        else:
+            chosen.model = model
+        chosen.effort = None if agent == "tapie" else effort
         return chosen
 
     def worker_factory(
@@ -1198,11 +1285,19 @@ async def _build_runner(
                 role="worker",
                 scope=scope,
             )
+        elif agent == "tapie":
+            built = build_ai_route_adapter(
+                gate_session.token,
+                extra_env=secret_env,
+                workspace_dir=worker_workspace or workspace_dir,
+                model=model,
+                effort=effort,
+                role="worker",
+                scope=scope,
+            )
         else:
             built = build_adapter(
                 gate_session.token,
-                # Same CLI as claude, different account.
-                auth_mode="api" if agent == "tapie" else None,
                 extra_env=secret_env,
                 workspace_dir=worker_workspace or workspace_dir,
                 model=model,

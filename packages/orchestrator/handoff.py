@@ -8,10 +8,9 @@ gap: the thread's own recent turns, attributed by agent, prepended to the
 user's prompt.
 """
 
-# "tapie" is the Claude Code CLI again, authenticated with a key against
-# TAPIE's endpoint rather than the Pro subscription. It is its own agent
-# rather than a mode on `claude` because the two bill against different
-# accounts, which is the only thing routing cares about.
+# "tapie" remains the persisted ID for the fourth agent, but its provider is
+# now AI Route through OpenCode's OpenAI-compatible runtime. Keeping the ID
+# preserves saved routing rules and prior conversations.
 # "cursor" is the Cursor Agent CLI (`agent`), authenticated from the host
 # login session in ~/.config/cursor/auth.json.
 # "opencode" is the OpenCode CLI, which is one CLI in front of many providers:

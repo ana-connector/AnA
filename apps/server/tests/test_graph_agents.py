@@ -15,15 +15,16 @@ class RecordingAdapter(AgentAdapter):
     """Records every (prompt, session_id) it is handed, and reports a session
     id of its own so per-agent session continuity is observable."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, session_id: Optional[str] = None):
         self.name = name
+        self.session_id = session_id or f"{name}-sid"
         self.calls: list[tuple[str, Optional[str]]] = []
 
     async def run_stream(
         self, prompt: str, session_id: Optional[str] = None
     ) -> AsyncIterator[AdapterEvent]:
         self.calls.append((prompt, session_id))
-        sid = f"{self.name}-sid"
+        sid = self.session_id
         yield AdapterEvent(type="text", text=f"{self.name} says hi", session_id=sid)
         yield AdapterEvent(type="result", text=f"{self.name} says hi", session_id=sid)
 
@@ -126,6 +127,25 @@ async def test_same_agent_turn_gets_no_handoff_block(db_pool):
     await _run(graph, config, "second", "claude", values)
 
     assert "ANA HANDOFF" not in adapters["claude"].calls[1][0]
+
+
+@pytest.mark.asyncio
+async def test_legacy_tapie_session_is_replaced_with_handoff_context(db_pool):
+    graph = build_graph(InMemorySaver())
+    adapters = {"tapie": RecordingAdapter("tapie", session_id="old-claude-uuid")}
+    config = _config(db_pool, EmbeddingModel(), adapters, "agents-tapie-migration")
+
+    values = await _run(graph, config, "먼저 설명해줘", "tapie")
+    adapters["tapie"] = RecordingAdapter("tapie", session_id="ses_new")
+    values = await _run(graph, config, "이어서 해줘", "tapie", values)
+
+    assert adapters["tapie"].calls[0][1] is None
+    assert "ANA HANDOFF" in adapters["tapie"].calls[0][0]
+    assert "먼저 설명해줘" in adapters["tapie"].calls[0][0]
+    assert values["session_ids"]["tapie"] == "ses_new"
+
+    await _run(graph, config, "다음", "tapie", values)
+    assert adapters["tapie"].calls[1][1] == "ses_new"
 
 
 @pytest.mark.asyncio

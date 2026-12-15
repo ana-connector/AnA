@@ -256,6 +256,7 @@ def test_the_endpoint_returns_both_halves_and_the_fresh_snapshot(client, monkeyp
     monkeypatch.setattr(usage_sync, "fetch_claude_limits", lambda: None)
     monkeypatch.setattr(usage_sync, "fetch_cursor_limits", lambda: None)
     monkeypatch.setattr(usage_sync, "fetch_kimi_limits", lambda: None)
+    monkeypatch.delenv("AI_ROUTE_API_KEY", raising=False)
 
     body = client.post("/usage/sync").json()
 

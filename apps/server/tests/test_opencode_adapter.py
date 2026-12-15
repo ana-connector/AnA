@@ -36,7 +36,8 @@ def test_argv_run_json_auto_and_thinking(tmp_path):
     # --thinking it drops reasoning parts entirely.
     assert "--auto" in args
     assert "--thinking" in args
-    assert args[args.index("--dir") + 1] == str(tmp_path)
+    assert "--standalone" in args
+    assert "--dir" not in args
     assert "--session" not in args
     assert "--variant" not in args
     # The prompt is last, behind `--`, so a prompt starting with a dash is a
@@ -53,8 +54,8 @@ def test_argv_model_variant_session_and_system_prompt(tmp_path):
     )._build_args("안녕", "ses_abc")
 
     # A model id may carry slashes of its own; nothing splits it.
-    assert args[args.index("--model") + 1] == "omniroute/tapie/claude-opus-5"
-    assert args[args.index("--variant") + 1] == "high"
+    assert args[args.index("--model") + 1] == "omniroute/tapie/claude-opus-5#high"
+    assert "--variant" not in args
     assert args[args.index("--session") + 1] == "ses_abc"
     assert args[-1].startswith("[시스템 지시]\n역할 지시")
     assert args[-1].endswith("안녕")
@@ -135,6 +136,17 @@ async def test_run_stream_session_error_is_reported_once(tmp_path, monkeypatch):
     # failure into two.
     assert len(errors) == 1
     assert errors[0].is_error and errors[0].text == "boom"
+
+
+@pytest.mark.asyncio
+async def test_missing_resumed_session_retries_fresh(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_OPENCODE_MISSING_SESSION", "1")
+    events = await _collect(_adapter(tmp_path).run_stream("ping", session_id="ses_deleted"))
+
+    assert not any(event.type == "error" for event in events)
+    assert [event.text for event in events if event.type == "text"] == ["pong"]
+    assert events[-1].type == "result"
+    assert events[-1].session_id == "ses_test"
 
 
 @pytest.mark.asyncio

@@ -101,6 +101,19 @@ def test_unknown_agent_in_the_ladder_fails_loudly(tmp_path):
         ModelLadder.from_yaml(path)
 
 
+def test_saved_tapie_rung_uses_ai_route_without_old_dollar_window(tmp_path):
+    path = tmp_path / "routing.yaml"
+    path.write_text(
+        "lead:\n  - agent: tapie\n    model: opus\n    effort: high\n"
+        "    until: {window: five_hour, utilization: 0.5}\n",
+        encoding="utf-8",
+    )
+    rung = ModelLadder.from_yaml(path).lead[0]
+    assert (rung.model, rung.effort, rung.window, rung.limit) == (
+        "airoute/auto", None, None, None
+    )
+
+
 def test_edited_ladder_is_picked_up_without_a_restart(ladder, monkeypatch):
     import os
 
@@ -189,6 +202,7 @@ def test_usage_endpoint_lists_every_agent_before_any_turn(client, tmp_path, monk
         "read_codex_rate_limits",
     ):
         monkeypatch.setattr(f"apps.server.app.main.{name}", lambda: {})
+    monkeypatch.setattr("apps.server.app.main.fetch_ai_route_limits", lambda key: {})
     # /usage reuses a provider's figure for a minute, so a reading another
     # test left behind would otherwise answer this one.
     monkeypatch.setattr("apps.server.app.main._usage_reads", {})
@@ -202,13 +216,10 @@ def test_usage_endpoint_lists_every_agent_before_any_turn(client, tmp_path, monk
     # quota API, so the status bar shows its mark alone rather than a meter
     # ANA would have had to invent a budget for.
     assert agents["opencode"]["windows"] == []
-    # The second window is the plan's, not one shape for everyone: Kimi and
-    # TAPIE are billed by the month, and TAPIE in dollars.
+    # AI Route has category-specific credit limits, not TAPIE's dollar caps.
     assert [w["key"] for w in agents["claude"]["windows"]] == ["five_hour", "seven_day"]
     assert [w["key"] for w in agents["kimi"]["windows"]] == ["five_hour", "monthly"]
-    assert [w["key"] for w in agents["tapie"]["windows"]] == ["five_hour", "monthly"]
-    assert [w["unit"] for w in agents["tapie"]["windows"]] == ["usd", "usd"]
-    assert [w["budget"] for w in agents["tapie"]["windows"]] == [50.0, 1500.0]
+    assert [w["key"] for w in agents["tapie"]["windows"]] == ["five_hour", "seven_day"]
     for windows in agents.values():
         # Nothing spent and nothing reported: the bar says "estimated 0%",
         # not "unknown".
@@ -526,7 +537,7 @@ def test_routing_reads_as_rungs_not_yaml(client, tmp_path, monkeypatch):
     # And which of them each CLI actually has, so a rung cannot point at a
     # window its plan does not run on.
     assert body["windows_by_agent"]["claude"] == ["five_hour", "seven_day"]
-    assert body["windows_by_agent"]["tapie"] == ["five_hour", "monthly"]
+    assert body["windows_by_agent"]["tapie"] == []
 
 
 def test_routing_round_trips_through_the_form(client, tmp_path, monkeypatch):
@@ -538,10 +549,10 @@ def test_routing_round_trips_through_the_form(client, tmp_path, monkeypatch):
             "lead": [
                 {
                     "agent": "tapie",
-                    "model": "opus",
-                    "effort": "high",
-                    "window": "five_hour",
-                    "utilization": 0.4,
+                    "model": "airoute/auto",
+                    "effort": "",
+                    "window": "",
+                    "utilization": None,
                 },
                 {"agent": "claude", "model": "fable", "effort": "", "window": "", "utilization": None},
             ],
@@ -552,10 +563,10 @@ def test_routing_round_trips_through_the_form(client, tmp_path, monkeypatch):
     assert saved.status_code == 200
     assert saved.json()["lead"][0] == {
         "agent": "tapie",
-        "model": "opus",
-        "effort": "high",
-        "window": "five_hour",
-        "utilization": 0.4,
+        "model": "airoute/auto",
+        "effort": "",
+        "window": "",
+        "utilization": None,
     }
     # The last rung keeps no threshold: it is where everything lands.
     assert saved.json()["lead"][1]["window"] == ""
@@ -575,6 +586,7 @@ def test_routing_carries_the_models_each_cli_takes(client, tmp_path, monkeypatch
     the rules already use is in the list even if this build has never heard of
     it, so editing a rung cannot quietly replace it."""
     monkeypatch.setenv("ANA_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("AI_ROUTE_API_KEY", raising=False)
     client.put(
         "/routing",
         json={
@@ -586,26 +598,37 @@ def test_routing_carries_the_models_each_cli_takes(client, tmp_path, monkeypatch
     models = client.get("/routing").json()["models"]
 
     assert "opus" in models["claude"]
-    # TAPIE runs the same CLI, so the same names.
-    assert models["tapie"] == models["claude"]
+    assert models["tapie"] == ["airoute/auto"]
     assert models["codex"][0] == "gpt-6-experimental-unheard-of"
     assert "kimi" in models
 
 
-def test_a_dollar_capped_window_measures_dollars():
-    """TAPIE is a key against an endpoint with a spend cap: $50 rolling over
-    five hours and $1500 a month. Counting its tokens against a token budget
-    would show a number that means nothing."""
+def test_routing_shows_effective_model_when_saved_auto_is_not_in_plan(
+    client, tmp_path, monkeypatch
+):
+    import importlib
+
+    main_module = importlib.import_module("apps.server.app.main")
+    monkeypatch.setenv("ANA_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_ROUTE_API_KEY", "test-key")
+    monkeypatch.setattr(
+        main_module, "model_catalog",
+        lambda used, *, ai_route_key: {"tapie": ["airoute/gpt-6-luna"]},
+    )
+    client.put("/routing", json={"lead": [{"agent": "tapie", "model": "airoute/auto"}], "workers": {}})
+
+    response = client.get("/routing").json()
+    assert response["lead"][0]["model"] == "airoute/gpt-6-luna"
+    assert response["models"]["tapie"] == ["airoute/gpt-6-luna"]
+
+
+def test_ai_route_does_not_reuse_tapie_dollar_caps():
     from packages.observability.limits import UsageTracker
 
     tracker = UsageTracker()
     tracker.record_tokens("tapie", 40_000, usd=12.50)
-
-    windows = {w["key"]: w for w in tracker.snapshot()["tapie"]["windows"]}
-
-    assert windows["five_hour"]["utilization"] == 12.50 / 50.0
-    assert windows["monthly"]["utilization"] == 12.50 / 1500.0
-    assert windows["five_hour"]["usd"] == 12.5
+    windows = tracker.snapshot()["tapie"]["windows"]
+    assert all(w["unit"] != "usd" for w in windows)
 
 
 def test_a_monthly_window_resets_on_the_first():
@@ -624,7 +647,7 @@ def test_a_monthly_window_resets_on_the_first():
     assert (resets.year, resets.month, resets.day) == (2026, 10, 1)
 
 
-def test_last_months_spending_is_not_in_this_months_window():
+def test_last_months_tokens_are_not_in_this_months_window():
     from datetime import datetime, timezone
 
     from packages.observability.limits import UsageTracker
@@ -632,11 +655,11 @@ def test_last_months_spending_is_not_in_this_months_window():
     tracker = UsageTracker()
     september = datetime(2026, 9, 28, 9, 0, tzinfo=timezone.utc).timestamp()
     october = datetime(2026, 10, 2, 9, 0, tzinfo=timezone.utc).timestamp()
-    tracker.record_tokens("tapie", 0, usd=900.0, now=september)
+    tracker.record_tokens("kimi", 900, now=september)
 
-    windows = {w["key"]: w for w in tracker.snapshot(now=october)["tapie"]["windows"]}
+    windows = {w["key"]: w for w in tracker.snapshot(now=october)["kimi"]["windows"]}
 
-    assert windows["monthly"]["usd"] == 0.0
+    assert windows["monthly"]["tokens"] == 0
 
 
 @pytest.fixture

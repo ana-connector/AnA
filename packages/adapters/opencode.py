@@ -4,7 +4,7 @@ Fifth CLI on the same interface as ClaudeCodeAdapter / CodexAdapter /
 KimiAdapter / CursorAdapter: one subprocess per turn, `-s <sessionID>` to carry
 context.
 
-Event mapping (verified against opencode 1.18.26 by running the CLI and by
+Event mapping (verified against the OpenCode CLI by running it and by
 reading its `run` command, which is the authority on what `--format json`
 emits: `step_start`, `text`, `reasoning`, `tool_use`, `step_finish`, `error`):
 
@@ -33,12 +33,11 @@ Three shapes differ from the other CLIs and drive the design here:
 
 A model is `provider/model` (`opencode/gpt-6-astra`), and the model half may
 itself contain slashes (`omniroute/tapie/claude-opus-5`) — nothing here splits
-a model name. Effort is `--variant`, OpenCode's per-provider reasoning level.
+a model name. Effort is appended as `#variant` in OpenCode 2.
 
 OpenCode is an HTTP server with clients bolted on, including its own CLI — but
-`opencode run` without `--attach` drives that server in-process, over a direct
-fetch rather than a listening socket, so a turn here opens no port and needs no
-`OPENCODE_SERVER_PASSWORD`.
+`opencode run --standalone` starts a private server for one turn, so it needs
+no shared server credentials or port.
 
 Auth is whatever the host `opencode providers` login wrote under the data
 directory; `prepare_opencode_home` symlinks that file into a prepared HOME and
@@ -125,7 +124,7 @@ class OpenCodeAdapter(AgentAdapter):
         self.env = env
         self.executable = executable or default_executable()
         self.model = model
-        # `--variant` is OpenCode's reasoning level, and which names a model
+        # A `#variant` suffix is OpenCode's reasoning level, and which names a model
         # accepts is the model's own business (`opencode models --verbose`
         # lists each one's `variants`). An unknown name is rejected by the CLI,
         # which is why the routing editor only offers the discovered ones.
@@ -150,13 +149,11 @@ class OpenCodeAdapter(AgentAdapter):
             "--auto",
             # Reasoning parts are dropped entirely unless asked for.
             "--thinking",
-            "--dir",
-            self.workspace_dir,
+            # V2 runs in cwd and uses an isolated server for each CLI turn.
+            "--standalone",
         ]
         if self.model:
-            args += ["--model", self.model]
-        if self.effort:
-            args += ["--variant", self.effort]
+            args += ["--model", f"{self.model}#{self.effort}" if self.effort else self.model]
         if session_id:
             args += ["--session", session_id]
         text = (
@@ -172,6 +169,31 @@ class OpenCodeAdapter(AgentAdapter):
 
     async def run_stream(
         self, prompt: str, session_id: Optional[str] = None
+    ) -> AsyncIterator[AdapterEvent]:
+        attempt = self._run_once(prompt, session_id)
+        try:
+            first = await anext(attempt)
+        except StopAsyncIteration:
+            return
+        if (
+            session_id
+            and first.type == "error"
+            and first.raw is None
+            and "session not found" in first.text.lower()
+        ):
+            # OpenCode's session store can be replaced while ANA still holds
+            # the old id. Its CLI rejects --session before producing any
+            # events, so a fresh run is safe and can save the new id.
+            await attempt.aclose()
+            async for event in self._run_once(prompt, None):
+                yield event
+            return
+        yield first
+        async for event in attempt:
+            yield event
+
+    async def _run_once(
+        self, prompt: str, session_id: Optional[str]
     ) -> AsyncIterator[AdapterEvent]:
         args = self._build_args(prompt, session_id)
         resolved_session_id = session_id

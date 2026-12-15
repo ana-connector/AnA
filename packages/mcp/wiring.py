@@ -211,11 +211,12 @@ def opencode_mcp(
     workspace_dir: str = "",
     state_dir: Optional[str] = None,
     check_command: bool = True,
+    providers: Optional[dict] = None,
 ) -> set[str]:
     """Writes this role's servers into the prepared OpenCode HOME's overlay
     config and returns their names. Same empty-file contract as `kimi_mcp`."""
     if not mcp_enabled():
-        write_opencode_mcp_config([], state_dir or state_dir_default(), opencode_home)
+        write_opencode_mcp_config([], state_dir or state_dir_default(), opencode_home, providers)
         return set()
     servers, _ = resolve_for_role(
         process_role(role),
@@ -224,7 +225,7 @@ def opencode_mcp(
         state_dir=state_dir,
         check_command=check_command,
     )
-    write_opencode_mcp_config(servers, state_dir or state_dir_default(), opencode_home)
+    write_opencode_mcp_config(servers, state_dir or state_dir_default(), opencode_home, providers)
     return {server.name for server in servers}
 
 

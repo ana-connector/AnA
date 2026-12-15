@@ -382,10 +382,8 @@ export function useChatSocket(initialThreadId: string) {
   const [streaming, setStreaming] = useState(false);
   const [usage, setUsage] = useState<UsageTotals>({ totalCostUsd: 0, totalTokens: 0 });
   const [hasUnpricedUsage, setHasUnpricedUsage] = useState(false);
-  // Agents whose last attempt ended in an error, and what it said. TAPIE is
-  // the reason this exists: it is a key against someone else's endpoint, so
-  // "the provider is having a moment" is a state the status bar should show
-  // rather than something you discover one failed turn at a time.
+  // Agents whose last attempt ended in an error, and what it said. A remote
+  // provider's failure should remain visible until the next successful turn.
   const [failingAgents, setFailingAgents] = useState<Record<string, string>>({});
   // clientNow - serverNow, learned from the thread_id frame on every connect.
   // Everything the server timestamps is read through it, so the two clocks

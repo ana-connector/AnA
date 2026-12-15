@@ -36,13 +36,6 @@ SEVEN_DAYS = 7 * 24 * 60 * 60
 ONE_MONTH = 31 * 24 * 60 * 60
 
 
-def _env_float(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, default))
-    except (TypeError, ValueError):
-        return default
-
-
 def month_reset(now: float) -> float:
     """The start of next month, UTC — when a monthly cap rolls over."""
     moment = datetime.fromtimestamp(now, tz=timezone.utc)
@@ -59,11 +52,8 @@ def month_start(now: float) -> float:
 class WindowSpec:
     """One limit an agent runs against.
 
-    Not every CLI is billed the same way, so the windows are per agent rather
-    than the same two for everyone. TAPIE is a key against an endpoint with a
-    dollar cap -- $50 rolling over five hours, $1500 a month -- and Kimi's
-    second window is the calendar month, not seven days. Reading either of
-    those as "7일, in tokens" made the bar show a number that meant nothing."""
+    Not every CLI has the same windows. Kimi's second window is the calendar
+    month."""
 
     key: str
     label: str
@@ -76,8 +66,6 @@ class WindowSpec:
 FIVE_HOUR = WindowSpec("five_hour", "5시간", FIVE_HOURS)
 SEVEN_DAY = WindowSpec("seven_day", "7일", SEVEN_DAYS)
 MONTHLY_TOKENS = WindowSpec("monthly", "이번 달", ONE_MONTH)
-FIVE_HOUR_USD = WindowSpec("five_hour", "5시간", FIVE_HOURS, unit="usd")
-MONTHLY_USD = WindowSpec("monthly", "이번 달", ONE_MONTH, unit="usd")
 
 # Which windows each CLI actually has.
 AGENT_WINDOWS: dict[str, tuple[WindowSpec, ...]] = {
@@ -86,8 +74,11 @@ AGENT_WINDOWS: dict[str, tuple[WindowSpec, ...]] = {
     # Kimi's plan is monthly; it reports no utilization anywhere, so this bar
     # is entirely ANA's own count against the budget below.
     "kimi": (FIVE_HOUR, MONTHLY_TOKENS),
-    # TAPIE bills in dollars, and the CLI reports the cost of every turn.
-    "tapie": (FIVE_HOUR_USD, MONTHLY_USD),
+    # AI Route reports per-category 5-hour and weekly credit windows on
+    # GET /me/usage; the bar shows the tightest open category's percentages
+    # (packages/observability/ai_route_usage.py). The old TAPIE dollar caps
+    # are unrelated and are not used.
+    "tapie": (FIVE_HOUR, SEVEN_DAY),
     # Cursor's DashboardService reports one plan-period percentage (monthly),
     # not rolling 5h/7d windows — see packages/observability/cursor_usage.py.
     "cursor": (MONTHLY_TOKENS,),
@@ -196,13 +187,7 @@ class UsageTracker:
             )
             for agent in AGENTS
         }
-        # The dollar caps, for the agents billed in dollars. TAPIE's plan is
-        # $50 rolling over five hours and $1500 a month; both are overridable
-        # because a plan is a thing that changes without the code changing.
-        self._usd_budgets = {
-            ("tapie", "five_hour"): _env_float("ANA_TAPIE_FIVE_HOUR_USD_BUDGET", 50.0),
-            ("tapie", "monthly"): _env_float("ANA_TAPIE_MONTHLY_USD_BUDGET", 1500.0),
-        }
+        self._usd_budgets = {}
         # Kimi's month, in tokens: nothing reports it, so this is the bar.
         self._monthly_token_budgets = {
             agent: _env_int(f"ANA_{agent.upper()}_MONTHLY_TOKEN_BUDGET", 0)
@@ -265,8 +250,8 @@ class UsageTracker:
         happened to start at that moment. The provider's windows reset at a
         fixed instant — a weekly one on a particular day — so when the user
         knows it, that instant is what the estimate expires at."""
-        # The windows an agent has are its own: TAPIE and Kimi have a month
-        # where Claude and Codex have a week.
+        # The windows an agent has are its own: Kimi has a month where
+        # Claude and Codex have a week.
         if agent not in AGENTS or window not in {spec.key for spec in windows_for(agent)}:
             raise ValueError("unknown agent or window")
         if utilization is not None and not 0 <= utilization <= 1:

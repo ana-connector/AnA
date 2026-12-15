@@ -41,13 +41,13 @@ EFFORTS = {
     # Kimi has no effort flag at all; ANA writes the level into the prepared
     # home's config.toml, which is why each level gets its own home.
     "kimi": ("low", "high", "max"),
-    # The same CLI as claude, so the same flag and the same vocabulary.
-    "tapie": ("low", "medium", "high", "xhigh", "max"),
+    # AI Route models do not publish a common reasoning-variant vocabulary.
+    "tapie": (),
     # Cursor takes effort inside a parameterized --model string when needed;
     # these names are accepted on a rung so the editor can store them, but the
     # adapter does not pass a separate --effort flag.
     "cursor": ("low", "medium", "high", "xhigh"),
-    # OpenCode calls it a variant (`--variant`), and which ones exist is the
+    # OpenCode calls it a variant (`provider/model#variant`), and which ones exist is the
     # model's business rather than the CLI's: this is the union of the
     # `variants` keys over every model `opencode models --verbose` lists, so a
     # rung can store any of them. A variant the chosen model does not have is
@@ -194,6 +194,16 @@ def _parse_rungs(raw, where: str) -> list[Rung]:
         window = until.get("window")
         limit = until.get("utilization")
         effort = entry.get("effort") or None
+        model = entry.get("model") or None
+        if agent == "tapie":
+            # Existing TAPIE YAML may name Claude models, efforts and dollar
+            # windows. AI Route has its own model catalog and credit limits.
+            from packages.orchestrator.models import CLAUDE_MODELS
+            if model in CLAUDE_MODELS:
+                model = "airoute/auto"
+            effort = None
+            window = None
+            limit = None
         if effort is not None and effort not in EFFORTS.get(agent, ()):
             raise ValueError(
                 f"{where}: {agent} has no effort level {effort!r} "
@@ -202,7 +212,7 @@ def _parse_rungs(raw, where: str) -> list[Rung]:
         rungs.append(
             Rung(
                 agent=agent,
-                model=(entry.get("model") or None),
+                model=model,
                 effort=effort,
                 window=window if window else None,
                 limit=float(limit) if isinstance(limit, (int, float)) else None,
@@ -237,7 +247,7 @@ PLANNING_EFFORT = {
     "claude": "low",
     "codex": "low",
     "kimi": "low",
-    "tapie": "low",
+    "tapie": None,
     "cursor": "low",
     "opencode": "low",
 }
