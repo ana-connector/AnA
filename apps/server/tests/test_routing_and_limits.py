@@ -537,7 +537,28 @@ def test_routing_reads_as_rungs_not_yaml(client, tmp_path, monkeypatch):
     # And which of them each CLI actually has, so a rung cannot point at a
     # window its plan does not run on.
     assert body["windows_by_agent"]["claude"] == ["five_hour", "seven_day"]
-    assert body["windows_by_agent"]["tapie"] == []
+    assert body["windows_by_agent"]["tapie"] == ["five_hour", "seven_day"]
+
+
+def test_ai_route_window_round_trip_and_routing(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("ANA_STATE_DIR", str(tmp_path))
+    saved = client.put("/routing", json={
+        "lead": [
+            {"agent": "tapie", "model": "airoute/auto", "window": "five_hour", "utilization": 0.5},
+            {"agent": "claude", "model": "fable"},
+        ],
+        "workers": {},
+    })
+    assert saved.status_code == 200
+    rung = client.get("/routing").json()["lead"][0]
+    assert (rung["window"], rung["utilization"]) == ("five_hour", 0.5)
+    from packages.orchestrator.routing import load_routing_table
+    from packages.orchestrator.settings import routing_path
+    ladder = load_routing_table(routing_path())
+    usage = {"tapie": {"windows": [{"key": "five_hour", "utilization": 0.6}]}}
+    assert ladder.choose(LEAD, usage).agent == "claude"
+    usage["tapie"]["windows"][0]["utilization"] = 0.4
+    assert ladder.choose(LEAD, usage).agent == "tapie"
 
 
 def test_routing_round_trips_through_the_form(client, tmp_path, monkeypatch):

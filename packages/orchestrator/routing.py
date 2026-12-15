@@ -201,9 +201,12 @@ def _parse_rungs(raw, where: str) -> list[Rung]:
             from packages.orchestrator.models import CLAUDE_MODELS
             if model in CLAUDE_MODELS:
                 model = "airoute/auto"
+            # Only explicitly named AI Route models can carry the new credit
+            # thresholds; older TAPIE entries used the same window names for USD.
+            if not str(entry.get("model") or "").startswith("airoute/"):
+                window = None
+                limit = None
             effort = None
-            window = None
-            limit = None
         if effort is not None and effort not in EFFORTS.get(agent, ()):
             raise ValueError(
                 f"{where}: {agent} has no effort level {effort!r} "

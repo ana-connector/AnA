@@ -734,9 +734,7 @@ async def routing_rules(request: Request) -> dict:
             {"key": "monthly", "label": "이번 달"},
         ],
         "windows_by_agent": {
-            # AI Route rungs still drop `until` (saved TAPIE YAML carries old
-            # dollar-cap thresholds), so its display windows are not offered.
-            agent: [] if agent == "tapie" else [spec.key for spec in windows_for(agent)]
+            agent: [spec.key for spec in windows_for(agent)]
             for agent in AGENTS
         },
         # A rung naming a switched-off CLI is kept rather than dropped — the
