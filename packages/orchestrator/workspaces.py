@@ -21,6 +21,7 @@ from typing import Optional
 from psycopg_pool import AsyncConnectionPool
 
 from packages.governance.workspace import session_workspace, workspace_root
+from packages.orchestrator.worktrees import IDENTITY
 
 WORKSPACE_MIGRATIONS = """
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -316,10 +317,7 @@ async def _ensure_git(path: str) -> bool:
     # A worktree needs a commit to branch from, and a fresh repository has
     # none. The identity is set per command rather than written into the
     # repo's config, which belongs to whoever works in it.
-    await git(
-        "-c", "user.name=ANA", "-c", "user.email=ana@localhost",
-        "commit", "--allow-empty", "-m", "ANA: workspace created",
-    )
+    await git(*IDENTITY, "commit", "--allow-empty", "-m", "ANA: workspace created")
     return True
 
 

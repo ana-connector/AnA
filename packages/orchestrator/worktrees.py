@@ -68,7 +68,7 @@ def enabled() -> bool:
 # reads exactly like a merge conflict. The identity is passed per command
 # rather than written into the repository's config, which belongs to whoever
 # works in it.
-IDENTITY = ("-c", "user.name=ANA", "-c", "user.email=ana@localhost")
+IDENTITY = ("-c", "user.name=AnA", "-c", "user.email=holy9unjinx@gmail.com")
 
 
 async def git(*args: str, cwd: str) -> tuple[int, str]:
