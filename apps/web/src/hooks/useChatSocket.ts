@@ -202,6 +202,8 @@ export type SubagentTask = {
 
 /** One tool call as the governance gate saw it. */
 export type ToolEvent = {
+  started_at_ms?: number;
+  ended_at_ms?: number;
   /** The CLI's id for this call. A call that needs approval is reported twice
    *  (pending, then the decision); the list updates that entry instead of
    *  showing the same command twice. */

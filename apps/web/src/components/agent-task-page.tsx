@@ -111,7 +111,7 @@ export default function AgentTaskPage({ sessionId, taskId, turnId: selectedTurnI
             {task.scope && <Badge variant="outline">{task.scope.mode === "read" ? "읽기 전용" : "쓰기 가능"}{task.scope.paths?.length ? ` · ${task.scope.paths.join(", ")}` : ""}</Badge>}
           </div>
           {task.prompt && <section className="rounded-md border p-4"><div className="mb-2 text-xs text-muted-foreground">대장 에이전트의 지시</div><p className="whitespace-pre-wrap text-sm">{task.prompt}</p></section>}
-          {task.blocks?.length ? <BlockList blocks={task.blocks} loadFullInput={loadFullInput} loadRun={loadRun} defaultToolsOpen={task.status === "running"} /> : task.tools?.length ? <ToolCalls tools={task.tools} /> : null}
+          {task.blocks?.length ? <BlockList blocks={task.blocks} loadFullInput={loadFullInput} loadRun={loadRun} running={task.status === "running"} /> : task.tools?.length ? <ToolCalls tools={task.tools} active={task.status === "running"} /> : null}
           {task.output ? <Markdown>{task.output}</Markdown> : <p className="text-sm text-muted-foreground">{task.error ?? "작업 결과를 기다리는 중…"}</p>}
           {task.output && task.error && <p className="text-sm text-destructive">{task.error}</p>}
         </>}

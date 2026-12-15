@@ -321,16 +321,20 @@ class OpenCodeAdapter(AgentAdapter):
                 # rebuilt to avoid.
                 state = part.get("state") if isinstance(part.get("state"), dict) else {}
                 tool_input = state.get("input")
+                record = cli_tool_record(
+                    "opencode", str(part.get("tool") or ""),
+                    tool_input if isinstance(tool_input, dict) else {},
+                    str(part.get("callID") or "") or None,
+                )
+                timing = state.get("time") if isinstance(state.get("time"), dict) else {}
+                for source, target in (("start", "started_at_ms"), ("end", "ended_at_ms")):
+                    if isinstance(timing.get(source), (int, float)):
+                        record[target] = timing[source]
                 yield AdapterEvent(
                     type="tool",
                     session_id=resolved_session_id,
                     raw={
-                        "tool": cli_tool_record(
-                            "opencode",
-                            str(part.get("tool") or ""),
-                            tool_input if isinstance(tool_input, dict) else {},
-                            str(part.get("callID") or "") or None,
-                        )
+                        "tool": record
                     },
                 )
                 continue
