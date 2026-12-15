@@ -56,13 +56,11 @@ export function Composer({
   connected: boolean;
   placeholder: string;
 }) {
-  const [value, setValue] = useState("");
+  // ChatPage keys this component by sessionId, so each session mounts with
+  // its own saved draft instead of resetting state in an effect.
+  const [value, setValue] = useState(() => readChatDraft(sessionId));
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-
-  useEffect(() => {
-    setValue(readChatDraft(sessionId));
-  }, [sessionId]);
 
   useImperativeHandle(ref, () => ({
     fill: (text: string) => {
