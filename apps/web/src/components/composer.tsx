@@ -10,6 +10,7 @@ import {
   type Ref,
 } from "react";
 import { SendIcon, SquareIcon } from "lucide-react";
+import { clearSentChatDraft, readChatDraft, writeChatDraft } from "@/lib/chat-draft";
 import {
   InputGroup,
   InputGroupAddon,
@@ -39,6 +40,7 @@ export type ComposerHandle = { fill: (text: string) => void };
 
 export function Composer({
   ref,
+  sessionId,
   onSubmit,
   onCancel,
   streaming,
@@ -46,6 +48,7 @@ export function Composer({
   placeholder,
 }: {
   ref?: Ref<ComposerHandle>;
+  sessionId: string;
   /** Resolves after the server confirms receipt; the box is cleared only then. */
   onSubmit: (text: string) => Promise<boolean>;
   onCancel: () => void;
@@ -57,12 +60,17 @@ export function Composer({
   const [submitting, setSubmitting] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
+  useEffect(() => {
+    setValue(readChatDraft(sessionId));
+  }, [sessionId]);
+
   useImperativeHandle(ref, () => ({
     fill: (text: string) => {
       setValue(text);
+      writeChatDraft(sessionId, text);
       textareaRef.current?.focus();
     },
-  }), []);
+  }), [sessionId]);
 
   // Grow with the text up to MAX_ROWS, then scroll — measured from the element
   // rather than counted in characters, which wrapping makes meaningless.
@@ -81,7 +89,10 @@ export function Composer({
     const sent = value;
     setSubmitting(true);
     try {
-      if (await onSubmit(sent)) setValue((current) => current === sent ? "" : current);
+      if (await onSubmit(sent)) {
+        clearSentChatDraft(sessionId, sent);
+        setValue((current) => current === sent ? "" : current);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -106,7 +117,7 @@ export function Composer({
           ref={textareaRef}
           rows={1}
           value={value}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => { setValue(e.target.value); writeChatDraft(sessionId, e.target.value); }}
           onKeyDown={onKeyDown}
           placeholder={placeholder}
           className="max-h-32 resize-none"
