@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { ChevronDownIcon, TerminalIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ChevronDownIcon, TerminalIcon, PencilIcon, FileTextIcon, SearchIcon, WrenchIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -12,11 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import type { ToolEvent, ToolRun } from "@/hooks/useChatSocket";
-import { toolDisplay } from "@/lib/tool-display";
-
-/** Up to this many calls the run is short enough to read inline; beyond it the
- *  card starts closed so a long run cannot bury the reply it belongs to. */
-const OPEN_BY_DEFAULT_UP_TO = 4;
+import { formatDuration, toolDisplay, toolSummary } from "@/lib/tool-display";
 
 const VERDICT_LABEL: Record<string, string> = {
   allow: "허용",
@@ -57,6 +53,7 @@ export function ToolCalls({
   defaultOpen,
   loadFullInput,
   loadRun,
+  active = false,
 }: {
   tools: ToolEvent[];
   /** A run restored from history, where the rows are not on the page yet:
@@ -72,6 +69,7 @@ export function ToolCalls({
   loadFullInput?: (toolUseId: string) => Promise<Record<string, unknown> | null>;
   /** Fetches the calls of a restored run, in the order they ran. */
   loadRun?: (run: ToolRun) => Promise<ToolEvent[]>;
+  active?: boolean;
 }) {
   const [selected, setSelected] = useState<ToolEvent | null>(null);
   // toolUseId -> the arguments as stored, once fetched.
@@ -81,11 +79,14 @@ export function ToolCalls({
   const [fetched, setFetched] = useState<ToolEvent[] | null>(null);
   const [loadingRows, setLoadingRows] = useState(false);
   const count = run?.count ?? tools.length;
-  const [open, setOpen] = useState(
-    // A restored run starts closed whatever its length: opening it is a fetch,
-    // and nobody asked for one by scrolling past.
-    run ? false : defaultOpen ?? tools.length <= OPEN_BY_DEFAULT_UP_TO
-  );
+  const [open, setOpen] = useState(defaultOpen ?? false);
+  const [observedStart] = useState(() => Date.now());
+  const [now, setNow] = useState(observedStart);
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
 
   const rows = fetched ?? tools;
 
@@ -120,7 +121,9 @@ export function ToolCalls({
   const pending = run
     ? run.pending
     : tools.filter((tool) => tool.verdict === "pending").length;
-  const lastLabel = run ? run.last_label : commandOf(tools[tools.length - 1]);
+  const lastLabel = run
+    ? (run.last_label.startsWith("{") ? (run.last_tool_name ?? "도구 실행") : run.last_label)
+    : commandOf(tools[tools.length - 1]);
 
   return (
     <>
@@ -134,12 +137,12 @@ export function ToolCalls({
           <ChevronDownIcon
             className={cn("size-3 shrink-0 transition-transform", !open && "-rotate-90")}
           />
-          <span className="shrink-0">도구 {count}회</span>
+          <span className="shrink-0">{active ? `${formatDuration(now - (tools[0]?.started_at_ms ?? observedStart))} 동안 작업 중` : `작업 ${count}회`}</span>
           {denied > 0 && <span className="shrink-0 text-destructive">거부 {denied}</span>}
           {pending > 0 && <span className="shrink-0">승인 대기 {pending}</span>}
           {/* Closed, the card still says what the last thing it ran was: a bare
               count tells you nothing about whether to open it. */}
-          {!open && <code className="min-w-0 truncate font-mono">{lastLabel}</code>}
+          {!open && !active && <span className="min-w-0 truncate">{lastLabel}</span>}
         </button>
 
         {open && loadingRows && rows.length === 0 && (
@@ -150,6 +153,9 @@ export function ToolCalls({
           <div className="flex max-h-64 min-w-0 flex-col gap-0.5 overflow-y-auto">
             {rows.map((tool, index) => {
               const isDeny = tool.verdict === "deny";
+              const summary = toolSummary(tool.tool_name, tool.input);
+              const Icon = { terminal: TerminalIcon, edit: PencilIcon, read: FileTextIcon, search: SearchIcon, tool: WrenchIcon }[summary.icon];
+              const duration = tool.started_at_ms != null && tool.ended_at_ms != null ? tool.ended_at_ms - tool.started_at_ms : 0;
               return (
                 <button
                   key={tool.tool_use_id ?? index}
@@ -160,20 +166,20 @@ export function ToolCalls({
                     "hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
                   )}
                 >
-                  <TerminalIcon
+                  <Icon
                     className={cn(
                       "mt-0.5 size-3.5 shrink-0",
                       isDeny ? "text-destructive" : "text-muted-foreground"
                     )}
                   />
-                  <code
+                  <span
                     className={cn(
-                      "min-w-0 flex-1 truncate font-mono",
+                      "min-w-0 flex-1 truncate",
                       isDeny && "text-destructive line-through decoration-destructive/40"
                     )}
                   >
-                    {commandOf(tool)}
-                  </code>
+                    {summary.label}{duration >= 10000 ? ` · ${formatDuration(duration)} 소요` : ""}
+                  </span>
                   {tool.verdict !== "allow" ? (
                     <Badge variant={isDeny ? "destructive" : "outline"} className="shrink-0">
                       {VERDICT_LABEL[tool.verdict] ?? tool.verdict}

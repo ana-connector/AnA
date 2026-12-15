@@ -995,6 +995,7 @@ TOOL_LABEL_KEYS = (
     "target",
     "message",
     "file_path",
+    "filePath",
     "path",
     "pattern",
     "url",

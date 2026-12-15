@@ -142,11 +142,13 @@ function groupBlocks(blocks: MessageBlock[]): Grouped[] {
 export function BlockList({
   blocks,
   defaultToolsOpen,
+  running,
   loadFullInput,
   loadRun,
 }: {
   blocks: MessageBlock[];
   defaultToolsOpen?: boolean;
+  running?: boolean;
   /** Passed down to the tool card: a restored call carries only the
    *  label-sized part of its arguments until someone opens it. */
   loadFullInput?: (toolUseId: string) => Promise<Record<string, unknown> | null>;
@@ -169,6 +171,7 @@ export function BlockList({
             key={index}
             tools={block.tools}
             defaultOpen={defaultToolsOpen}
+            active={running && index === groupBlocks(blocks).length - 1}
             loadFullInput={loadFullInput}
           />
         ) : block.kind === "notice" ? (
@@ -560,11 +563,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                           blocks={
                             message.blocks ?? [{ kind: "text" as const, text: message.text }]
                           }
-                          // The turn in flight keeps its tool card open, so you
-                          // can watch what the agent is doing.
-                          defaultToolsOpen={
-                            streaming && index === messages.length - 1 ? true : undefined
-                          }
+                          running={streaming && index === messages.length - 1}
                         />
                         {message.plan && (
                           <PlanGraph
