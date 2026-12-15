@@ -124,11 +124,20 @@ def test_shipped_registry_exposes_read_tools_to_lead():
     # about where work happens, and two workers of one fan-out creating them
     # is how a project grows checkouts nobody asked for.
     assert set(registry.names_for("lead")) == {
-        "git", "postgres", "ask", "schedule", "delegate", "branch", "figma",
+        "git", "postgres", "ask", "schedule", "delegate", "branch", "figma", "playwright",
     }
     assert set(registry.names_for("worker")) == {
-        "git", "postgres", "github", "ask", "figma",
+        "git", "postgres", "github", "ask", "figma", "playwright",
     }
+
+
+def test_playwright_is_headless_and_uses_isolated_profiles():
+    server = next(server for server in load_registry().servers if server.name == "playwright")
+    assert server.enabled
+    assert server.command == "npx"
+    assert "--headless" in server.args
+    assert "--isolated" in server.args
+    assert server.args[server.args.index("--executable-path") + 1] == "/usr/bin/chromium"
 
 
 def test_lead_is_told_to_delegate_worker_only_github_requests():
