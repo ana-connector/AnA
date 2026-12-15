@@ -648,6 +648,8 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
         {/* Outside the scroll area and never shrinking, so the composer stays
             on screen no matter how long the transcript gets. */}
         <Composer
+          key={sessionId}
+          sessionId={sessionId}
           ref={composerRef}
           // Always "auto": the routing ladder picks the CLI per message.
           onSubmit={(text) => sendMessage(text, "auto")}
