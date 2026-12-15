@@ -166,10 +166,13 @@ servers:
     enabled: true
 
   # Headless Chromium is installed in the server/workspace image. Isolated
-  # profiles avoid sharing login state between agent sessions.
+  # profiles avoid sharing login state between agent sessions. Docker may deny
+  # user namespaces, so Chromium's own sandbox is disabled; this removes a
+  # browser security boundary. Do not use it for untrusted sites without a
+  # separately hardened isolation environment.
   - name: playwright
     description: "Playwright를 이용한 브라우저 탐색 및 웹 테스트"
     command: npx
-    args: ["-y", "@playwright/mcp@0.0.87", "--headless", "--isolated", "--executable-path", "/usr/bin/chromium"]
+    args: ["-y", "@playwright/mcp@0.0.87", "--headless", "--isolated", "--no-sandbox", "--executable-path", "/usr/bin/chromium"]
     roles: [lead, worker]
     enabled: true

@@ -137,6 +137,7 @@ def test_playwright_is_headless_and_uses_isolated_profiles():
     assert server.command == "npx"
     assert "--headless" in server.args
     assert "--isolated" in server.args
+    assert "--no-sandbox" in server.args
     assert server.args[server.args.index("--executable-path") + 1] == "/usr/bin/chromium"
 
 
