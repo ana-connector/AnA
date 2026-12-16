@@ -57,6 +57,10 @@ with sync_playwright() as p:
 
     first = page.evaluate(READ_GRAPH)
     check("the plan is drawn", first["nodes"] >= 4 and first["drawn"], str(first))
+    proposed = page.locator("#plan-host").inner_text()
+    check("parallel proposed tasks and their dependency are visible",
+          all(title in proposed for title in ("테스트 실행", "실패 원인 조사", "수정안 작성")),
+          proposed[:200])
     check("it opens centred in its canvas", centred(first),
           f"offset=({first['offsetX']}, {first['offsetY']})")
     check("every node is inside the canvas", first["inside"], str(first))

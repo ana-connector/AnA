@@ -72,8 +72,10 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export function fetchWorkspaceGitHistory(workspaceId: string) {
-  return api<{ lines: string[]; empty: boolean }>(`/workspaces/${encodeURIComponent(workspaceId)}/files/history`);
+  return api<{ commits: GitCommit[]; empty: boolean }>(`/workspaces/${encodeURIComponent(workspaceId)}/files/history`);
 }
+
+export type GitCommit = { id: string; parents: string[]; refs: string; subject: string; author: string; date: string };
 
 export type HistoryTool = {
   tool_use_id: string | null;

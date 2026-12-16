@@ -2,13 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { ChevronDownIcon, ChevronRightIcon, FolderIcon, PanelRightCloseIcon, PanelRightOpenIcon } from "lucide-react";
-import { GitBranches } from "@/components/git-branches";
 import { GitGraph } from "@/components/git-graph";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useTabs } from "@/components/tabs";
 import { FileTypeIcon, FolderTypeIcon } from "@/components/file-type-icon";
-import { fetchWorkspaceFiles, fetchWorkspaceGitHistory, type WorkspaceFileEntry, type WorkspaceFileListing } from "@/lib/api";
+import { fetchWorkspaceFiles, fetchWorkspaceGitHistory, type GitCommit, type WorkspaceFileEntry, type WorkspaceFileListing } from "@/lib/api";
 import { fileHref, workspaceFromHref } from "@/lib/workspace-routes";
 import { cn } from "@/lib/utils";
 
@@ -46,7 +45,7 @@ function GitOverview({ listing }: { listing: WorkspaceFileListing | null }) {
 }
 
 function GitHistory({ workspaceId, revision, git }: { workspaceId: string; revision: number; git: boolean | undefined }) {
-  const [history, setHistory] = useState<{ lines: string[]; empty: boolean } | null>(null);
+  const [history, setHistory] = useState<{ commits: GitCommit[]; empty: boolean } | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
     if (!git) return;
@@ -58,14 +57,13 @@ function GitHistory({ workspaceId, revision, git }: { workspaceId: string; revis
   }, [workspaceId, revision, git]);
   return <section aria-label="Git 이력" className="flex min-h-0 min-w-0 flex-[2] flex-col border-t">
     <div className="border-b px-3 py-2 text-xs font-medium">Git 트리</div>
-    {git && <GitBranches workspaceId={workspaceId} revision={revision} />}
     <div className="px-3 py-1 text-[11px] text-muted-foreground">원격은 마지막으로 가져온 상태 · 최근 200개 커밋</div>
     <div className="min-h-0 min-w-0 flex-1 overflow-auto px-2 py-2 text-xs">
       {!git ? <p className="text-muted-foreground">Git 저장소가 아닙니다.</p>
         : error ? <p className="text-destructive">Git 이력을 읽지 못했습니다.</p>
         : !history ? <p className="text-muted-foreground">이력을 불러오는 중…</p>
         : history.empty ? <p className="text-muted-foreground">커밋이 없습니다.</p>
-        : <GitGraph lines={history.lines} />}
+        : <GitGraph commits={history.commits} />}
     </div>
   </section>;
 }

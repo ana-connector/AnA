@@ -149,12 +149,12 @@ async def git_history(request: Request, workspace_id: str) -> dict:
     try:
         head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=root,
                               capture_output=True, timeout=5, check=False)
-        # Git's own graph handles merges and branch lanes without modifying refs
-        # or fetching from the network. --all includes remote-tracking refs.
+        # NUL and unit separators keep subjects, names, and refs separate from
+        # topology. --all includes remote-tracking refs without fetching.
         result = subprocess.run(
-            ["git", "-c", "color.ui=false", "log", "--all", *([] if head.returncode else ["HEAD"]), "--graph",
+            ["git", "log", "--all", *([] if head.returncode else ["HEAD"]),
              "--topo-order", "--date=short", "--max-count=200",
-             "--format=%h%d %s (%an, %ad)"],
+             "--format=%H%x1f%P%x1f%D%x1f%s%x1f%an%x1f%ad%x00"],
             cwd=root, capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=10, check=False,
         )
@@ -162,8 +162,17 @@ async def git_history(request: Request, workspace_id: str) -> dict:
         raise HTTPException(503, "Git 이력을 읽지 못했습니다") from exc
     if result.returncode:
         raise HTTPException(500, "Git 이력을 읽지 못했습니다")
-    lines = result.stdout.splitlines()
-    return {"lines": lines, "empty": not lines}
+    commits = []
+    for record in result.stdout.split("\0"):
+        if not record.strip():
+            continue
+        fields = record.strip("\n").split("\x1f")
+        if len(fields) != 6:
+            raise HTTPException(500, "Git 이력을 읽지 못했습니다")
+        oid, parents, refs, subject, author, date = fields
+        commits.append({"id": oid, "parents": parents.split() if parents else [],
+                        "refs": refs, "subject": subject, "author": author, "date": date})
+    return {"commits": commits, "empty": not commits}
 
 
 @router.get("/content")

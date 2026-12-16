@@ -122,10 +122,11 @@ async def test_git_history_includes_remote_tracking_and_detached_head(checkout):
     git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
     git("checkout", "--detach", base)
     history = await workspace_files.git_history(request, "branch")
-    graph = "\n".join(history["lines"])
-    assert "origin/main" in graph
-    assert "remote ahead" in graph
-    assert "HEAD" in graph
+    graph = history["commits"]
+    assert any("origin/main" in commit["refs"] for commit in graph)
+    assert any(commit["subject"] == "remote ahead" for commit in graph)
+    assert any("HEAD" in commit["refs"] for commit in graph)
+    assert all(len(commit["id"]) == 40 for commit in graph)
     assert git("rev-parse", "HEAD") == base
 
 
@@ -133,3 +134,29 @@ async def test_git_history_includes_remote_tracking_and_detached_head(checkout):
 async def test_git_history_empty_repository(checkout):
     _, request = checkout
     assert (await workspace_files.git_history(request, "branch"))["empty"]
+
+
+@pytest.mark.asyncio
+async def test_git_history_preserves_octopus_merge_parents_and_subject(checkout):
+    root, request = checkout
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    git("add", "README.md")
+    git("commit", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    for name in ("one", "two", "three"):
+        git("checkout", "-b", name, base)
+        (root / f"{name}.txt").write_text(name)
+        git("add", f"{name}.txt")
+        git("commit", "-m", name)
+    git("checkout", "master")
+    git("merge", "--no-ff", "-m", "merge | * / \\ refs", "one", "two", "three")
+    commits = (await workspace_files.git_history(request, "branch"))["commits"]
+    merge = next(commit for commit in commits if commit["subject"].startswith("merge |"))
+    assert len(merge["parents"]) == 4
+    assert all(parent in {commit["id"] for commit in commits} for parent in merge["parents"])
+    assert merge["subject"] == "merge | * / \\ refs"

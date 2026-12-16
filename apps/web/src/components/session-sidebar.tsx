@@ -7,6 +7,7 @@ import {
   ArchiveIcon,
   ChevronDownIcon,
   ClockIcon,
+  GitBranchIcon,
   LockIcon,
   MoonIcon,
   PlusIcon,
@@ -33,6 +34,7 @@ import { Logo } from "@/components/logo";
 import { useTabs } from "@/components/tabs";
 import { WorkspaceIcon } from "@/components/workspace-icon";
 import { WorkspaceEditor } from "@/components/workspace-editor";
+import { GitBranches } from "@/components/git-branches";
 import { AGENTS_CHANGED } from "@/lib/agent-live";
 import { workspaceFromHref } from "@/lib/workspace-routes";
 import { cn } from "@/lib/utils";
@@ -62,7 +64,7 @@ const FILTER_THRESHOLD = 7;
  *
  *  A project can hold feature branches, which are workspaces with a parent:
  *  their own checkout, their own lead agent, their own conversation. They are
- *  selected from the Git panel. The project row opens its conversation. */
+ *  selected beneath their project. The project row opens its conversation. */
 export function SessionSidebar({
   reloadKey,
 }: {
@@ -256,6 +258,17 @@ export function SessionSidebar({
           <SettingsIcon strokeWidth={1.5} />
         </SidebarMenuAction>
       </SidebarMenuItem>
+      {visible.filter((item) => item.parent_id === project.id).map((branch) => <SidebarMenuItem key={branch.id} className="pl-5">
+          <SidebarMenuButton isActive={workspaceId === branch.id} onClick={() => onOpenWorkspace(branch)} title={`${branch.name} · ${branch.branch}`}>
+            <GitBranchIcon strokeWidth={1.5} />
+            <span className="truncate font-mono">{branch.branch}</span>
+          </SidebarMenuButton>
+          <SidebarMenuAction showOnHover title={`${branch.name} 설정`} onClick={() => setEditing(branch)}>
+            <SettingsIcon strokeWidth={1.5} />
+          </SidebarMenuAction>
+        </SidebarMenuItem>)}
+      {selectable && (workspaceId === project.id || visible.some((item) => item.parent_id === project.id && item.id === workspaceId)) &&
+        <GitBranches workspaceId={workspaceId ?? project.id} revision={reloadKey} showProject={false} showBranches={false} />}
     </SidebarMenu>
   );
 

@@ -126,6 +126,22 @@ async def test_merge_brings_the_branch_work_into_the_project(repo):
 
     assert outcome.status == "merged"
     assert (repo / "b.txt").read_text(encoding="utf-8") == "new\n"
+    assert _git("merge-base", "--is-ancestor", checkout.branch, "HEAD", cwd=repo) == ""
+
+
+async def test_merge_does_not_claim_success_when_worker_is_not_reachable(repo, monkeypatch):
+    checkout = await branches.create(str(repo), "auth")
+    (Path(checkout.path) / "b.txt").write_text("new\n", encoding="utf-8")
+    original = branches.worktrees.git
+
+    async def git(*args, **kwargs):
+        if args[:2] == ("merge-base", "--is-ancestor"):
+            return 1, ""
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(branches.worktrees, "git", git)
+    outcome = await branches.merge_into_project(checkout, "auth 작업")
+    assert outcome.status == "failed"
 
 
 async def test_merge_of_an_untouched_branch_says_there_was_nothing(repo):

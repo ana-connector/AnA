@@ -258,6 +258,12 @@ async def merge_into_project(
                 cwd=checkout.project,
             )
             if code == 0:
+                reachable, _ = await worktrees.git(
+                    "merge-base", "--is-ancestor", checkout.branch, "HEAD",
+                    cwd=checkout.project,
+                )
+                if reachable != 0:
+                    return MergeOutcome(status="failed", detail="작업 커밋이 프로젝트 HEAD에 도달하지 못했습니다.")
                 return MergeOutcome(status="merged")
 
             # Read before the abort erases it: a non-zero exit is not
@@ -302,7 +308,7 @@ async def _commit_project(checkout: BranchCheckout) -> tuple[bool, str]:
     if code != 0:
         return False, output
     code, remaining = await worktrees.git("status", "--porcelain", cwd=checkout.project)
-    return (code != 0 or not remaining.strip()), output
+    return (code == 0 and not remaining.strip()), output
 
 
 async def conflicted_paths(path: str) -> tuple[str, ...]:
