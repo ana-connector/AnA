@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import pytest_asyncio
+from packages.memory.db import EMBEDDING_DIMENSIONS
 
 from packages.orchestrator.branches import BranchError
 from packages.orchestrator.branch_store import (
@@ -11,6 +12,7 @@ from packages.orchestrator.branch_store import (
     delete_branch,
     delete_project_branches,
     merge_branch,
+    finish_delegated_branch,
 )
 from packages.orchestrator.workspaces import (
     create_workspace,
@@ -109,6 +111,47 @@ async def test_delegated_branch_starts_from_calling_branch_and_merges_back(works
     assert (await merge_branch(workspace_pool, child.id)).status == "merged"
     assert (parent_path / "worker.txt").read_text() == "worker"
     assert not (repo / "worker.txt").exists()
+
+
+async def test_completed_delegation_commits_merges_and_preserves_turn_history(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    branch = await create_branch(workspace_pool, project_id=project.id, name="worker")
+    path = Path(branch.path)
+    (path / "worker.txt").write_text("done", encoding="utf-8")
+    async with workspace_pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO turns (thread_id, prompt, response, agent, embedding) VALUES (%s, %s, %s, %s, %s)",
+            (branch.id, "do it", "done", "codex", str([0.0] * EMBEDDING_DIMENSIONS)),
+        )
+
+    outcome = await finish_delegated_branch(workspace_pool, branch.id, "worker")
+    assert outcome.status == "merged"
+    assert (repo / "worker.txt").read_text() == "done"
+    assert not path.exists()
+    assert await get_workspace(workspace_pool, branch.id) is None
+    async with workspace_pool.connection() as conn:
+        row = await (await conn.execute(
+            "SELECT response, meta->>'delegated_branch' FROM turns WHERE thread_id = %s",
+            (project.id,),
+        )).fetchone()
+    assert row == ("done", branch.id)
+
+
+async def test_dirty_origin_keeps_completed_worker_branch_and_user_files(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    (repo / "user.txt").write_text("uncommitted", encoding="utf-8")
+    branch = await create_branch(
+        workspace_pool, project_id=project.id, name="worker", allow_dirty=True
+    )
+    (Path(branch.path) / "worker.txt").write_text("done", encoding="utf-8")
+
+    outcome = await finish_delegated_branch(workspace_pool, branch.id, "worker")
+    assert outcome.status == "dirty"
+    assert (repo / "user.txt").read_text() == "uncommitted"
+    assert not (repo / "worker.txt").exists()
+    assert Path(branch.path).exists()
+    assert await get_workspace(workspace_pool, branch.id) is not None
+    assert _git("log", "-1", "--format=%s", cwd=Path(branch.path)) == "ANA delegate: worker"
 
 
 async def test_merge_branch_moves_the_work_into_the_project(workspace_pool, repo):

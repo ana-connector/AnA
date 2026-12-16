@@ -191,7 +191,7 @@ class TurnRunner:
 
     def idle_for(self) -> float:
         """Seconds with nobody attached and nothing to do, or 0 while in use."""
-        if self.sinks or self.busy:
+        if self.sinks or self.busy or self.gate_session.active_delegations:
             return 0.0
         if self._idle_since is None:
             self._idle_since = time.monotonic()
@@ -251,24 +251,23 @@ class TurnRunner:
         """Stop the active turn without discarding queued prompts."""
         task = self.current_turn_task
         if task is None or task.done():
-            for delegation in list(self.gate_session.active_delegations):
-                delegation.cancel()
             return False
         self.cancel_requested.set()
         self.gate_registry.cancel_pending(self.gate_session)
         for agent_task in self.gate_session.native_agents.values():
-            if agent_task.get("status") == "running":
+            if (agent_task.get("status") == "running"
+                    and not (self.gate_session.active_delegations
+                             and str(agent_task.get("id", "")).startswith("native:routed:"))):
                 agent_task.update(status="error", error="사용자가 중지함")
         task.cancel()
-        for delegation in list(self.gate_session.active_delegations):
-            delegation.cancel()
         return True
 
-    async def _stop_adapters(self) -> None:
+    async def _stop_adapters(self, *, keep_workers: bool = False) -> None:
         # An automatic turn's requested agent is "auto", while its actual
         # adapter is keyed by its CLI name. Workers have separate keys too.
         await asyncio.gather(
-            *(adapter.terminate() for adapter in list(self.adapters.values())),
+            *(adapter.terminate() for key, adapter in list(self.adapters.items())
+              if not (keep_workers and key.startswith("worker/"))),
             return_exceptions=True,
         )
 
@@ -343,12 +342,7 @@ class TurnRunner:
                     if not self.cancel_requested.is_set():
                         raise  # the runner itself is being closed
                     self.cancel_requested.clear()
-                    await self._stop_adapters()
-                    if self.gate_session.active_delegations:
-                        await asyncio.gather(
-                            *list(self.gate_session.active_delegations),
-                            return_exceptions=True,
-                        )
+                    await self._stop_adapters(keep_workers=bool(self.gate_session.active_delegations))
                     for agent_task in self.gate_session.native_agents.values():
                         if agent_task.get("error") == "사용자가 중지함":
                             await self.emit({
@@ -438,6 +432,7 @@ class RunnerRegistry:
 
     def __init__(self) -> None:
         self._runners: dict[str, TurnRunner] = {}
+        self.external_frames: dict[str, list[dict]] = {}
         self._sweeper: Optional[asyncio.Task] = None
 
     def get(self, thread_id: str) -> Optional[TurnRunner]:
@@ -452,6 +447,18 @@ class RunnerRegistry:
 
     def put(self, runner: TurnRunner) -> None:
         self._runners[runner.thread_id] = runner
+
+    async def publish_external(self, thread_id: str, frame: dict) -> None:
+        """Show a delegated worker in its branch conversation as it runs."""
+        frames = self.external_frames.setdefault(thread_id, [])
+        frames.append(frame)
+        if len(frames) > MAX_BUFFERED_FRAMES:
+            del frames[:len(frames) - MAX_BUFFERED_FRAMES]
+        runner = self.get(thread_id)
+        if runner is not None:
+            await runner.emit(frame)
+        if frame.get("type") in TURN_END_FRAMES:
+            self.external_frames.pop(thread_id, None)
 
     async def drop(self, thread_id: str) -> None:
         runner = self._runners.pop(thread_id, None)

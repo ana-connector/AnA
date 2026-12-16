@@ -10,7 +10,7 @@ from typing import Optional
 
 from psycopg_pool import AsyncConnectionPool
 
-from packages.orchestrator import branches
+from packages.orchestrator import branches, worktrees
 from packages.orchestrator.branches import BranchCheckout, BranchError, MergeOutcome
 from packages.orchestrator.workspaces import (
     BRANCH_ID_SEPARATOR,
@@ -45,6 +45,7 @@ async def create_branch(
     branch: Optional[str] = None,
     icon: str = "",
     allow_nested: bool = False,
+    allow_dirty: bool = False,
 ) -> Workspace:
     """A feature branch of `project_id`: a checkout, and the row that gives it
     a conversation.
@@ -65,7 +66,8 @@ async def create_branch(
         raise BranchError("브랜치 아래에는 브랜치를 만들 수 없다. 한 단계까지다.")
 
     slug, checkout = await _create_checkout(
-        project.path, branches.slug_for(name), branch_name=(branch or "").strip() or None
+        project.path, branches.slug_for(name), branch_name=(branch or "").strip() or None,
+        allow_dirty=allow_dirty,
     )
     try:
         branch = await create_workspace(
@@ -96,7 +98,8 @@ async def create_branch(
 
 
 async def _create_checkout(
-    project_path: str, slug: str, *, branch_name: Optional[str] = None
+    project_path: str, slug: str, *, branch_name: Optional[str] = None,
+    allow_dirty: bool = False,
 ) -> tuple[str, BranchCheckout]:
     """The checkout, and the slug it ended up with.
 
@@ -110,17 +113,17 @@ async def _create_checkout(
     telling them the name is taken."""
     if branch_name:
         return slug, await branches.create(
-            project_path, slug, branch_name=branch_name
+            project_path, slug, branch_name=branch_name, allow_dirty=allow_dirty
         )
     for suffix in range(1, 100):
         candidate = slug if suffix == 1 else f"{slug}-{suffix}"
         try:
-            return candidate, await branches.create(project_path, candidate)
+            return candidate, await branches.create(project_path, candidate, allow_dirty=allow_dirty)
         except BranchError:
             # A collision is the only reason to try the next name. Anything
             # else — not a repository, no commits — fails the same way for
             # every candidate, so ask once whether this is a collision at all.
-            if await branches.can_branch(project_path) != "":
+            if await branches.can_branch(project_path, allow_dirty=allow_dirty) != "":
                 raise
     raise BranchError(f"「{slug}」로 쓸 수 있는 이름을 찾지 못했다.")
 
@@ -150,6 +153,48 @@ async def merge_branch(
         f"ANA: 「{branch.name}」 브랜치 작업",
         commit_project=commit_project,
     )
+
+
+async def finish_delegated_branch(
+    pool: AsyncConnectionPool, branch_id: str, title: str
+) -> MergeOutcome:
+    """Commit a completed worker, merge it into its caller, and retire it safely.
+
+    A failed merge or any remaining dirty checkout keeps the branch and its
+    conversation available for inspection. Turns survive successful removal.
+    """
+    branch, project = await _branch_and_project(pool, branch_id)
+    checkout = checkout_for(project, branch)
+    code, status = await worktrees.git("status", "--porcelain", cwd=checkout.path)
+    if code != 0:
+        return MergeOutcome(status="failed", detail="작업 브랜치의 Git 상태를 읽지 못했습니다.")
+    if status.strip():
+        committed = await worktrees.commit(branches._as_worktree(checkout),
+                                           f"ANA delegate: {title}")
+        if not committed:
+            return MergeOutcome(status="failed", detail="작업 변경을 커밋하지 못했습니다.")
+    outcome = await branches.merge_into_project(checkout, f"ANA delegate: {title}")
+    if outcome.status not in ("merged", "empty"):
+        return outcome
+    async with worktrees.merge_lock_for(checkout.path):
+        code, dirty = await worktrees.git("status", "--porcelain", cwd=checkout.path)
+        ancestor, _ = await worktrees.git(
+            "merge-base", "--is-ancestor", checkout.branch, "HEAD", cwd=project.path
+        )
+        if code != 0 or dirty.strip() or ancestor != 0:
+            return MergeOutcome(status="failed", detail="병합 후 브랜치가 변경되어 보존했습니다.")
+        # The branch checkout is going away. Keep its conversation reachable in
+        # the originating workspace, tagged with the original thread id.
+        async with pool.connection() as conn:
+            await conn.execute(
+                """UPDATE turns SET thread_id = %s,
+                          meta = coalesce(meta, '{}'::jsonb) ||
+                                 jsonb_build_object('delegated_branch', %s::text)
+                   WHERE thread_id = %s""",
+                (project.id, branch.id, branch.id),
+            )
+        await delete_branch(pool, branch_id, purge=False)
+    return outcome
 
 
 async def delete_branch(

@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import json
 import os
+from pathlib import Path
 import sys
 import time
 import uuid
@@ -35,6 +36,21 @@ def branch_turn_content(instruction: str, output: str, task: dict, secrets: list
     if task.get("error"):
         meta["error"] = masked(task["error"])
     return masked(instruction), response, meta
+
+
+async def recover_interrupted_delegations(pool, runner, thread_id: str) -> None:
+    """Tell a newly connected lead which worker checkouts outlived the server."""
+    from packages.orchestrator.workspaces import list_branches
+    for task_branch in await list_branches(pool, thread_id):
+        marker = Path(task_branch.path) / ".ana" / "delegation-running.json"
+        if marker.exists():
+            await runner.submit(
+                f"[ANA] 작업 「{task_branch.name}」이 서버 재시작으로 중단됐습니다. "
+                f"변경 사항은 {task_branch.branch} 브랜치에 보존됐습니다. "
+                "진행 상황과 변경 사항을 확인해 사용자에게 보고하세요.",
+                "auto", False,
+            )
+            marker.unlink(missing_ok=True)
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -865,7 +881,7 @@ async def chat_ws(websocket: WebSocket) -> None:
             # Whether this conversation is mid-turn right now. A client that
             # left and came back has to know before it renders anything, or it
             # shows an idle composer over a turn that is still running.
-            "running": runner is not None and runner.busy,
+            "running": (runner is not None and runner.busy) or bool(registry.external_frames.get(thread_id)),
             # The server's clock, so the browser can read every timestamp the
             # server sends without trusting the two to agree. Sent fresh on
             # every connection, which is what makes a replayed status frame
@@ -900,8 +916,12 @@ async def chat_ws(websocket: WebSocket) -> None:
                 await websocket.close(code=1011)
             return
         registry.put(runner)
+        if not worker_branch:
+            await recover_interrupted_delegations(app.state.pool, runner, thread_id)
 
     missed = runner.attach(websocket.send_json)
+    if registry.external_frames.get(thread_id) and not missed:
+        missed = list(registry.external_frames[thread_id])
 
     if missed:
         # What happened while nobody was watching, in one frame so the client
@@ -1390,12 +1410,33 @@ async def _build_runner(
 
     delegations = DelegationManager(gate_session.active_delegations)
 
+    async def report_delegation(task_id: str, result: dict) -> None:
+        status = result.get("status") or "error"
+        report = (f"[ANA] 하위 작업 {task_id} 완료.\n{result.get('output') or ''}"
+                  if status == "done" else
+                  f"[ANA] 하위 작업 {task_id} 실패: {result.get('error') or '알 수 없는 오류'}\n{result.get('output') or ''}")
+        runner = app.state.runners.get(thread_id)
+        if runner is not None and not runner.closed:
+            await runner.submit(report, "auto", False)
+            if result.get("workspace_path"):
+                (Path(result["workspace_path"]) / ".ana" /
+                 "delegation-running.json").unlink(missing_ok=True)
+        else:
+            await gate_session.send({"type": "error" if status != "done" else "result",
+                                     "text": report, "is_error": status != "done"})
+
+    delegations.on_complete = report_delegation
+
     async def create_task_branch(name: str, branch_name: str = ""):
         from packages.orchestrator.branch_store import create_branch
-        return await create_branch(
+        branch = await create_branch(
             app.state.pool, project_id=thread_id, name=name,
-            branch=branch_name or None, allow_nested=True,
+            branch=branch_name or None, allow_nested=True, allow_dirty=True,
         )
+        marker = Path(branch.path) / ".ana" / "delegation-running.json"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"origin": thread_id, "title": name}), encoding="utf-8")
+        return branch
 
     async def save_branch_turn(branch, instruction, output, task):
         from packages.memory.rag import store_turn
@@ -1409,6 +1450,17 @@ async def _build_runner(
             cost_usd=None, agent=task.get("agent") or "worker",
             meta=meta,
         )
+
+    async def finish_task_branch(branch, title, task):
+        from packages.orchestrator.branch_store import finish_delegated_branch
+        if task.get("history_error"):
+            return {"status": "failed", "detail": "브랜치 기록 저장 실패"}
+        branch_runner = app.state.runners.get(branch.id)
+        if branch_runner is not None and branch_runner.busy:
+            return {"status": "failed", "detail": "브랜치 대화가 아직 진행 중입니다."}
+        outcome = await finish_delegated_branch(app.state.pool, branch.id, title)
+        return {"status": outcome.status, "detail": outcome.detail,
+                "paths": list(outcome.paths)}
 
     async def delegate_worker(title: str, prompt: str, task_id: str = "",
                               name: str = "", branch_name: str = "") -> dict:
@@ -1426,6 +1478,8 @@ async def _build_runner(
                 thread_id=thread_id,
                 create_task_branch=create_task_branch,
                 save_branch_turn=save_branch_turn,
+                finish_task_branch=finish_task_branch,
+                branch_send=app.state.runners.publish_external,
                 name=name, branch_name=branch_name,
             )
 

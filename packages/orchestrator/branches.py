@@ -110,7 +110,7 @@ def slug_for(name: str) -> str:
     return f"branch-{digest}"
 
 
-async def can_branch(project_path: str) -> str:
+async def can_branch(project_path: str, *, allow_dirty: bool = False) -> str:
     """"" when the project can host branches, otherwise why it cannot.
 
     A sentence rather than a boolean: every caller — the API, the UI's
@@ -132,7 +132,7 @@ async def can_branch(project_path: str) -> str:
     )
     if code != 0:
         return "프로젝트의 Git 상태를 읽지 못했다."
-    if dirty.strip():
+    if dirty.strip() and not allow_dirty:
         return (
             "프로젝트에 아직 커밋하지 않은 파일이 있다. Git 브랜치는 커밋에서 갈라지므로 "
             "현재 파일을 브랜치에 포함하려면 프로젝트에서 먼저 커밋해야 한다. "
@@ -159,7 +159,8 @@ async def valid_branch_name(project_path: str, name: str) -> str:
 
 
 async def create(
-    project_path: str, slug: str, *, branch_name: Optional[str] = None
+    project_path: str, slug: str, *, branch_name: Optional[str] = None,
+    allow_dirty: bool = False,
 ) -> BranchCheckout:
     """A new checkout for one feature branch, under the project.
 
@@ -167,7 +168,7 @@ async def create(
     which the user may choose (`feat/abc`) rather than have derived from a
     label. Two names on purpose: a label is for people and reads in their own
     language, a branch name is for git and has to survive its rules."""
-    reason = await can_branch(project_path)
+    reason = await can_branch(project_path, allow_dirty=allow_dirty)
     if reason:
         raise BranchError(reason)
 
@@ -356,6 +357,11 @@ async def remove(checkout: BranchCheckout, *, force: bool = False) -> None:
     Refuses while the branch holds commits the project does not: that branch
     is the only copy of that work, and deleting it is not recoverable."""
     if not force:
+        code, dirty = await worktrees.git("status", "--porcelain", cwd=checkout.path)
+        if code != 0:
+            raise BranchError("브랜치의 Git 상태를 읽지 못해 삭제하지 않았습니다.")
+        if dirty.strip():
+            raise BranchError("브랜치에 커밋하지 않은 변경이 있어 삭제하지 않았습니다.")
         ahead = await unmerged_commits(checkout)
         if ahead is None:
             # Cannot tell is not permission. The guard protects the only copy
@@ -370,13 +376,15 @@ async def remove(checkout: BranchCheckout, *, force: bool = False) -> None:
                 f"아직 「{checkout.base_branch}」에 없는 커밋이 {ahead}개 있다. "
                 "머지하거나, 보관함에 넣거나, 정말 버릴 거면 강제 삭제를 선택해라."
             )
-    await worktrees.git(
+    code, output = await worktrees.git(
         "worktree", "remove", "--force", checkout.path, cwd=checkout.project
     )
-    await worktrees.git("branch", "-D", checkout.branch, cwd=checkout.project)
+    if code != 0:
+        raise BranchError(f"브랜치 체크아웃을 삭제하지 못했습니다: {output[-500:]}")
+    code, output = await worktrees.git("branch", "-D", checkout.branch, cwd=checkout.project)
+    if code != 0:
+        raise BranchError(f"브랜치 참조를 삭제하지 못했습니다: {output[-500:]}")
     await worktrees.git("worktree", "prune", cwd=checkout.project)
-    if os.path.isdir(checkout.path):
-        shutil.rmtree(checkout.path, ignore_errors=True)
 
 
 def _as_worktree(checkout: BranchCheckout) -> worktrees.Worktree:
