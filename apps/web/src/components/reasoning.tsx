@@ -20,22 +20,22 @@ export function Reasoning({
   if (!text.trim()) return null;
 
   return (
-    <div>
+    <div className="ms-4">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="flex w-full items-center gap-1.5 rounded-sm px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-2 text-left text-base text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
       >
-        {open ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
-        <BrainIcon className="size-3.5" />
+        {open ? <ChevronDownIcon className="size-4" /> : <ChevronRightIcon className="size-4" />}
+        <BrainIcon className="size-4" />
         <span className={streaming ? "shimmer" : undefined}>
           {streaming ? "Thinking…" : "생각 과정"}
         </span>
         <span className="ml-auto">{text.length.toLocaleString()}자</span>
       </button>
       {open && (
-        <pre className="max-h-64 overflow-auto px-3 pb-2 text-xs whitespace-pre-wrap text-muted-foreground">
+        <pre className="ms-4 max-h-64 overflow-auto px-2 py-2 text-base leading-relaxed whitespace-pre-wrap text-muted-foreground">
           {text}
         </pre>
       )}
