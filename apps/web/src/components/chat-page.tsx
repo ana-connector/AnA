@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { CopyIcon, NetworkIcon } from "lucide-react";
 import {
@@ -195,7 +196,7 @@ export function BlockList({
           </Marker>
         ) : (
           block.text.trim().length > 0 && (
-            <Markdown key={index}>{block.text}</Markdown>
+            <div key={index} data-answer-text><Markdown>{block.text}</Markdown></div>
           )
         )
       )}
@@ -261,6 +262,52 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
   // The draft itself lives in the composer, so typing does not re-render the
   // transcript; this only lets the starter buttons fill it.
   const composerRef = useRef<ComposerHandle>(null);
+  const [selectedQuote, setSelectedQuote] = useState<{
+    sessionId: string; text: string; x: number; y: number; answer: HTMLElement;
+  } | null>(null);
+  const quoteButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const updateSelection = () => {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || !selection.rangeCount) return;
+      const element = (node: Node | null) => node instanceof Element ? node : node?.parentElement;
+      const start = element(selection.anchorNode)?.closest("[data-answer-text]");
+      const end = element(selection.focusNode)?.closest("[data-answer-text]");
+      const answer = start?.closest("[data-answer-message]");
+      if (!(answer instanceof HTMLElement) || answer.dataset.answerMessage !== sessionId
+        || answer !== end?.closest("[data-answer-message]")) {
+        setSelectedQuote(null);
+        return;
+      }
+      const text = selection.toString().trim();
+      if (!text) return;
+      const rect = selection.getRangeAt(0).getBoundingClientRect();
+      setSelectedQuote({
+        sessionId,
+        text,
+        answer,
+        x: Math.max(8, Math.min(rect.left, window.innerWidth - 160)),
+        y: Math.max(8, Math.min(
+          rect.bottom + 60 < window.innerHeight ? rect.bottom + 8 : rect.top - 52,
+          window.innerHeight - 52
+        )),
+      });
+    };
+    const dismiss = (event: PointerEvent) => {
+      if (!quoteButtonRef.current?.contains(event.target as Node)) setSelectedQuote(null);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setSelectedQuote(null);
+    };
+    document.addEventListener("selectionchange", updateSelection);
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("selectionchange", updateSelection);
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sessionId]);
   const lastPromptAt = messages.findLast((message) => message.role === "user")?.at;
   useEffect(() => {
     const startedAt = lastPromptAt;
@@ -565,14 +612,16 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                             복사
                           </Button>
                         </div>
-                        <BlockList
-                          loadFullInput={fullInputLoader(message.turnId)}
-                          loadRun={runLoader(message.turnId)}
-                          blocks={
-                            message.blocks ?? [{ kind: "text" as const, text: message.text }]
-                          }
-                          running={streaming && index === messages.length - 1}
-                        />
+                        <div data-answer-message={sessionId} className="flex flex-col gap-2">
+                          <BlockList
+                            loadFullInput={fullInputLoader(message.turnId)}
+                            loadRun={runLoader(message.turnId)}
+                            blocks={
+                              message.blocks ?? [{ kind: "text" as const, text: message.text }]
+                            }
+                            running={streaming && index === messages.length - 1}
+                          />
+                        </div>
                         {message.plan && (
                           <PlanGraph
                             plan={message.plan}
@@ -684,6 +733,23 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
           connected={connected}
           placeholder="무엇을 해야 하는지 적으세요. Enter로 전송"
         />
+        {selectedQuote?.sessionId === sessionId && selectedQuote.answer.isConnected && createPortal(
+          <button
+            ref={quoteButtonRef}
+            type="button"
+            className="fixed z-50 min-h-11 whitespace-nowrap rounded-md border border-border bg-popover px-3 text-sm font-medium text-popover-foreground shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            style={{ left: selectedQuote.x, top: selectedQuote.y }}
+            onPointerDown={(event) => { if (event.pointerType === "mouse") event.preventDefault(); }}
+            onClick={() => {
+              composerRef.current?.appendQuote(selectedQuote.text);
+              setSelectedQuote(null);
+              window.getSelection()?.removeAllRanges();
+            }}
+          >
+            선택한 문장 인용
+          </button>,
+          selectedQuote.answer
+        )}
 
       </div>
     </PageShell>

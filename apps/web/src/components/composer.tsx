@@ -36,7 +36,10 @@ const MAX_ROWS = 3;
  *  plan graph — and typing lagged more the longer the conversation got. The
  *  page only hears about the text when it is sent, and fills it through
  *  `ref` (the starter suggestions). */
-export type ComposerHandle = { fill: (text: string) => void };
+export type ComposerHandle = {
+  fill: (text: string) => void;
+  appendQuote: (text: string) => void;
+};
 
 export function Composer({
   ref,
@@ -68,6 +71,21 @@ export function Composer({
       setValue(text);
       writeChatDraft(sessionId, text);
       textareaRef.current?.focus();
+    },
+    appendQuote: (text: string) => {
+      const quote = text.trim().split("\n").map((line) => `> ${line}`).join("\n");
+      if (!quote) return;
+      setValue((current) => {
+        const next = `${current}${current ? "\n\n" : ""}${quote}\n\n`;
+        writeChatDraft(sessionId, next);
+        return next;
+      });
+      const textarea = textareaRef.current;
+      textarea?.focus();
+      requestAnimationFrame(() => {
+        if (!textarea) return;
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      });
     },
   }), [sessionId]);
 
