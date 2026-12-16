@@ -43,12 +43,23 @@ function withoutTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "")
 }
 
+function isInternalWebAddress(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.hostname === "web" && url.port === "3000"
+  } catch {
+    return false
+  }
+}
+
 /**
  * The origin (and any path prefix) every HTTP call hangs off, with no
  * trailing slash, so callers can always write `${apiBase()}/threads`.
  */
 export function resolveApiBase(env: AddressEnv, location: PageLocation): string {
-  if (env.apiUrl) return withoutTrailingSlash(env.apiUrl)
+  // Docker's `web:3000` is the UI service inside the network. A browser
+  // outside Docker cannot resolve it, and it is not the API service.
+  if (env.apiUrl && !isInternalWebAddress(env.apiUrl)) return withoutTrailingSlash(env.apiUrl)
   if (env.mode === "same-origin") return withoutTrailingSlash(location.origin)
   // The page's hostname, never "localhost": a UI opened from a phone on the
   // LAN would then call the phone. The page's own port is deliberately not
@@ -67,7 +78,7 @@ export function resolveSocketUrl(
   location: PageLocation,
   path: string = CHAT_SOCKET_PATH
 ): string {
-  if (env.wsUrl) return withoutTrailingSlash(env.wsUrl)
+  if (env.wsUrl && !isInternalWebAddress(env.wsUrl)) return withoutTrailingSlash(env.wsUrl)
   const url = new URL(resolveApiBase(env, location) + path)
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
   return withoutTrailingSlash(url.toString())

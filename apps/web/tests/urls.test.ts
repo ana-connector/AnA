@@ -71,6 +71,12 @@ test("an absolute override wins, with its trailing slash dropped", () => {
   )
 })
 
+test("a Docker-internal web service address cannot become the browser API address", () => {
+  const env = { apiUrl: "http://web:3000", wsUrl: "ws://web:3000/ws/chat" }
+  assert.equal(resolveApiBase(env, localhost), "http://localhost:8100")
+  assert.equal(resolveSocketUrl(env, localhost), "ws://localhost:8100/ws/chat")
+})
+
 test("a path prefix on the override is kept", () => {
   const env = { apiUrl: "https://example.com/ana/" }
   assert.equal(resolveApiBase(env, localhost), "https://example.com/ana")

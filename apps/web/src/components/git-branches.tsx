@@ -9,8 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { AGENTS_CHANGED } from "@/lib/agent-live";
 
-export function GitBranches({ workspaceId, revision }: { workspaceId: string; revision: number }) {
+export function GitBranches({ workspaceId, revision, showProject = true, showBranches = true }: { workspaceId: string; revision: number; showProject?: boolean; showBranches?: boolean }) {
   const { open, close } = useTabs();
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [capabilityState, setCapabilityState] = useState<{ id: string; can_branch: boolean; reason: string } | null>(null);
@@ -56,13 +57,14 @@ export function GitBranches({ workspaceId, revision }: { workspaceId: string; re
       await createBranch(project.id, name, ref);
       setName(""); setRef("");
       await refresh();
+      window.dispatchEvent(new Event(AGENTS_CHANGED));
       window.dispatchEvent(new Event("ana:files-changed"));
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setAdding(false); }
   };
-  return <section aria-label="프로젝트 브랜치" className="max-h-[40%] min-h-0 min-w-0 shrink-0 overflow-y-auto border-b px-2 py-2 text-xs">
+  return <section aria-label="프로젝트 브랜치" className="min-w-0 px-2 py-2 text-xs">
     <h3 className="px-1 pb-1 font-medium">브랜치</h3>
-    {[project, ...branches].map((item) => <div key={item.id} className="group flex min-w-0 items-center gap-1">
+    {[...(showProject ? [project] : []), ...(showBranches ? branches : [])].map((item) => <div key={item.id} className="group flex min-w-0 items-center gap-1">
       <button type="button" onClick={() => visit(item)} title={`${item.name} · ${item.parent_id ? item.branch : base}`}
         aria-current={item.id === workspaceId ? "page" : undefined}
         className={cn("min-h-11 min-w-0 flex-1 rounded px-2 py-1.5 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-primary", item.id === workspaceId && "bg-accent")}>
@@ -82,10 +84,11 @@ export function GitBranches({ workspaceId, revision }: { workspaceId: string; re
     <Dialog open={editing !== null} onOpenChange={(value) => { if (!value) setEditing(null); }}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader><DialogTitle>워크스페이스 설정</DialogTitle></DialogHeader>
-        {editing && <WorkspaceEditor key={editing.id} workspace={editing} onSaved={async () => { await refresh(); }} onDeleted={async () => {
+        {editing && <WorkspaceEditor key={editing.id} workspace={editing} onSaved={async () => { await refresh(); window.dispatchEvent(new Event(AGENTS_CHANGED)); }} onDeleted={async () => {
           close(`/${encodeURIComponent(editing.id)}`);
           setEditing(null);
           const remaining = await refresh();
+          window.dispatchEvent(new Event(AGENTS_CHANGED));
           const next = remaining.find((item) => item.id === project.id);
           if (next) visit(next);
         }} />}
