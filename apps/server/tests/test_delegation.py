@@ -8,6 +8,7 @@ from packages.orchestrator.activity import ActivityTracker
 from packages.orchestrator import context as shared_context
 from packages.orchestrator.context import SharedContext
 from apps.server.app.delegation import DelegationManager, run_routed_task
+from apps.server.app.websocket import branch_turn_content
 
 
 async def test_a_worker_that_finishes_is_answered_in_one_call():
@@ -53,6 +54,20 @@ async def test_long_delegation_poll_and_retry_keep_one_worker():
     assert (await manager.request(1, "작업", "same prompt", worker)) == result
     assert starts == 1
 
+
+async def test_distinct_branch_names_do_not_share_a_worker():
+    manager = DelegationManager(set(), wait_seconds=5)
+    starts = 0
+
+    async def worker():
+        nonlocal starts
+        starts += 1
+        return {"status": "done", "output": "ok"}
+
+    first = await manager.request(1, "작업", "same", worker, name="One", branch_name="feat/one")
+    second = await manager.request(1, "작업", "same", worker, name="Two", branch_name="feat/two")
+    assert first["task_id"] != second["task_id"]
+    assert starts == 2
 
 class FakeUsage:
     def __init__(self):
@@ -115,6 +130,53 @@ async def test_persistent_branch_reports_success_and_preserves_files(tmp_path, m
     assert (checkout / "change.txt").read_text() == "work"
     assert saved[0][0] == branch
     assert frames[-1]["task"]["workspace_id"] == branch.id
+
+
+async def test_persistent_branch_uses_explicit_names_and_saves_original_request(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _routing(tmp_path, monkeypatch)
+    branch = SimpleNamespace(id="project--feature", branch="feat/feature", path=str(tmp_path))
+    created = []
+    saved = []
+
+    async def create(name, branch_name):
+        created.append((name, branch_name))
+        return branch
+
+    async def send(frame):
+        pass
+
+    result = await run_routed_task(
+        "작업", "Original request", name="Feature name", branch_name="feat/feature",
+        worker_factory=lambda *args: FakeWorker("Final response"),
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(), native_agents={},
+        send=send, create_task_branch=create,
+        save_branch_turn=lambda *args: _save(saved, *args),
+    )
+    assert result["status"] == "done"
+    assert created == [("Feature name", "feat/feature")]
+    assert saved[0][1] == "Original request"
+    assert saved[0][2] == "Final response"
+
+
+async def _save(saved, *args):
+    saved.append(args)
+
+
+def test_branch_history_preserves_final_result_after_streamed_conversation():
+    secret = Secret(scope="global", name="TOKEN", value="secret-value")
+    prompt, response, meta = branch_turn_content(
+        "Use secret-value", "Final secret-value result",
+        {"blocks": [{"kind": "text", "text": "Working"},
+                    {"kind": "tool", "tool": {"input": "secret-value"}}]},
+        [secret],
+    )
+    assert "secret-value" not in str((prompt, response, meta))
+    assert prompt.startswith("Use ")
+    assert meta["blocks"][0]["text"] == "Working"
+    assert meta["blocks"][1]["kind"] == "tool"
+    assert "Final " in meta["blocks"][2]["text"]
 
 
 async def test_persistent_branch_reports_worker_failure(tmp_path, monkeypatch):

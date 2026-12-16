@@ -22,6 +22,8 @@ TOOL = {
         "properties": {
             "title": {"type": "string", "description": "Short task title in Korean"},
             "prompt": {"type": "string", "description": "Self-contained worker instruction"},
+            "name": {"type": "string", "description": "Optional human-readable name for the persistent task branch; defaults to title"},
+            "branch": {"type": "string", "description": "Optional exact Git branch name; Git validates it and an existing name is rejected"},
             "task_id": {"type": "string", "description": "ID returned while running; resumes waiting for that same task"},
         },
         "required": [],
@@ -50,12 +52,15 @@ def _call(arguments: dict) -> dict:
     title = str(arguments.get("title") or "").strip()
     prompt = str(arguments.get("prompt") or "").strip()
     task_id = str(arguments.get("task_id") or "").strip()
+    name = str(arguments.get("name") or "").strip()
+    branch = str(arguments.get("branch") or "").strip()
     if not task_id and (not title or not prompt):
         return {"content": [{"type": "text", "text": "title and prompt, or task_id, are required"}], "isError": True}
     request = urllib.request.Request(
         (os.environ.get("ANA_GATE_URL") or "http://127.0.0.1:8000").rstrip("/")
         + "/gate/delegate",
-        data=json.dumps({"title": title, "prompt": prompt, "task_id": task_id}).encode("utf-8"),
+        data=json.dumps({"title": title, "prompt": prompt, "task_id": task_id,
+                         "name": name, "branch": branch}).encode("utf-8"),
         headers={
             "content-type": "application/json",
             "x-ana-gate-token": os.environ.get("ANA_GATE_TOKEN", ""),

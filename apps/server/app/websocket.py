@@ -8,6 +8,34 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
+from packages.governance.secrets import mask as mask_secrets
+from packages.orchestrator.timeline import append_text
+
+
+def branch_turn_content(instruction: str, output: str, task: dict, secrets: list) -> tuple[str, str, dict]:
+    """Build a restorable delegated turn using the request and final CLI result."""
+    def masked(value):
+        if isinstance(value, str):
+            return mask_secrets(value, secrets)
+        if isinstance(value, list):
+            return [masked(item) for item in value]
+        if isinstance(value, dict):
+            return {key: masked(item) for key, item in value.items()}
+        return value
+
+    response = masked(output or task.get("error") or "작업이 종료되었습니다.")
+    blocks = masked(task.get("blocks", []))
+    # A CLI result may include a final answer that was absent from text frames.
+    # History renders blocks when present, hiding response unless it is added.
+    if response and response not in "".join(
+        block.get("text", "") for block in blocks if block.get("kind") == "text"
+    ):
+        append_text(blocks, response)
+    meta = {"blocks": blocks}
+    if task.get("error"):
+        meta["error"] = masked(task["error"])
+    return masked(instruction), response, meta
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from packages.adapters.claude_code import ClaudeCodeAdapter, supports_permission_prompts
@@ -1331,24 +1359,28 @@ async def _build_runner(
 
     delegations = DelegationManager(gate_session.active_delegations)
 
-    async def create_task_branch(name: str):
+    async def create_task_branch(name: str, branch_name: str = ""):
         from packages.orchestrator.branch_store import create_branch
         return await create_branch(
-            app.state.pool, project_id=thread_id, name=name, allow_nested=True
+            app.state.pool, project_id=thread_id, name=name,
+            branch=branch_name or None, allow_nested=True,
         )
 
     async def save_branch_turn(branch, instruction, output, task):
         from packages.memory.rag import store_turn
+        instruction, response, meta = branch_turn_content(
+            instruction, output, task, registered_secrets
+        )
         await store_turn(
             app.state.pool, app.state.embedding_model,
             thread_id=branch.id, session_id=None, prompt=instruction,
-            response=output or task.get("error") or "작업이 종료되었습니다.",
+            response=response,
             cost_usd=None, agent=task.get("agent") or "worker",
-            meta={"blocks": task.get("blocks", []),
-                  **({"error": task["error"]} if task.get("error") else {})},
+            meta=meta,
         )
 
-    async def delegate_worker(title: str, prompt: str, task_id: str = "") -> dict:
+    async def delegate_worker(title: str, prompt: str, task_id: str = "",
+                              name: str = "", branch_name: str = "") -> dict:
         async def spawn() -> dict:
             return await run_routed_task(
                 title, prompt, worker_factory=worker_factory,
@@ -1363,10 +1395,12 @@ async def _build_runner(
                 thread_id=thread_id,
                 create_task_branch=create_task_branch,
                 save_branch_turn=save_branch_turn,
+                name=name, branch_name=branch_name,
             )
 
         return await delegations.request(
-            gate_session.turn_generation, title, prompt, spawn, task_id
+            gate_session.turn_generation, title, prompt, spawn, task_id,
+            name, branch_name,
         )
 
     gate_session.delegate_worker = delegate_worker

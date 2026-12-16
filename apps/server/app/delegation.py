@@ -64,18 +64,19 @@ class DelegationManager:
         self.active = active
         self.wait_seconds = default_wait_seconds() if wait_seconds is None else wait_seconds
         self.by_id: dict[str, asyncio.Task] = {}
-        self.by_request: dict[tuple[int, str, str], str] = {}
+        self.by_request: dict[tuple[int, str, str, str, str], str] = {}
 
     async def request(
         self, generation: int, title: str, prompt: str,
         spawn: Callable[[], Awaitable[dict]], task_id: str = "",
+        name: str = "", branch_name: str = "",
     ) -> dict:
         if task_id:
             task = self.by_id.get(task_id)
             if task is None:
                 return {"status": "error", "error": "알 수 없는 하위 작업 ID입니다."}
         else:
-            key = (generation, title, prompt)
+            key = (generation, title, prompt, name, branch_name)
             task_id = self.by_request.get(key) or uuid.uuid4().hex
             task = self.by_id.get(task_id)
             if task is None:
@@ -111,8 +112,11 @@ async def run_routed_task(
     thread_id: str = "",
     create_task_branch: Optional[Callable[[str], Awaitable[object]]] = None,
     save_branch_turn: Optional[Callable[[object, str, str, dict], Awaitable[None]]] = None,
+    name: str = "",
+    branch_name: str = "",
 ) -> dict:
     agent_id = f"routed:{uuid.uuid4().hex[:12]}"
+    original_prompt = prompt
     # A delegated worker has no plan, so it has no plan-level context — but the
     # workspace's own notes are about the repository, not about one turn, and
     # they are exactly what stops this worker re-reading what an earlier one
@@ -131,7 +135,8 @@ async def run_routed_task(
     routes = usable(rungs[selected_index:])
     cooldowns = shared_cooldowns()
     task = {"id": f"native:{agent_id}", "title": title, "agent": selected.agent,
-            "model": selected.model, "status": "running", "output": "", "prompt": prompt,
+            "model": selected.model, "status": "running", "output": "",
+            "prompt": mask_secrets(original_prompt, secrets or []),
             "tools": [], "blocks": []}
     native_agents[agent_id] = task
 
@@ -146,7 +151,8 @@ async def run_routed_task(
 
     if create_task_branch is not None:
         try:
-            branch = await create_task_branch(title)
+            branch = (await create_task_branch(name or title, branch_name)
+                      if branch_name else await create_task_branch(name or title))
         except Exception as exc:
             error = mask_secrets(str(exc), secrets or [])
             task.update(status="error", error=error)
@@ -176,7 +182,8 @@ async def run_routed_task(
             # failure or cancellation. Never merge or remove them implicitly.
             if save_branch_turn is not None:
                 try:
-                    await save_branch_turn(branch, prompt, task.get("output") or _text_so_far(task), task)
+                    await save_branch_turn(branch, original_prompt,
+                                           task.get("output") or _text_so_far(task), task)
                 except Exception as exc:
                     task["history_error"] = mask_secrets(str(exc), secrets or [])
         notice = f"[ANA] 작업 브랜치: {branch.branch} (워크스페이스: {branch.id}). 변경 사항은 자동 병합되지 않았습니다."
@@ -276,7 +283,19 @@ async def _run_ladder(
             if activity is not None:
                 activity.start(agent_id)
             async def report_text(text: str) -> None:
-                timeline_blocks.append_text(task.setdefault("blocks", []), text)
+                timeline_blocks.append_text(task.setdefault("blocks", []),
+                                            mask_secrets(text, secrets or []))
+                await announce()
+            async def report_tool(tool: dict) -> None:
+                def masked(value):
+                    if isinstance(value, str):
+                        return mask_secrets(value, secrets or [])
+                    if isinstance(value, list):
+                        return [masked(item) for item in value]
+                    if isinstance(value, dict):
+                        return {key: masked(item) for key, item in value.items()}
+                    return value
+                timeline_blocks.append_tool(task.setdefault("blocks", []), masked(tool))
                 await announce()
             # Watched rather than timed: the lead used to wait a fixed 30
             # minutes on this call, which cut working workers off mid-task and
@@ -289,6 +308,7 @@ async def _run_ladder(
                     # narration is visible while it works and survives a run
                     # that never reaches a result.
                     on_text=report_text,
+                    on_tool=report_tool,
                     tracker=activity,
                     key=agent_id,
                 ),
