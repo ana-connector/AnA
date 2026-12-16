@@ -143,6 +143,29 @@ async def list_files(request: Request, workspace_id: str, path: str = "") -> dic
     }
 
 
+@router.get("/history")
+async def git_history(request: Request, workspace_id: str) -> dict:
+    root, _ = await _location(request, workspace_id, "")
+    try:
+        head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=root,
+                              capture_output=True, timeout=5, check=False)
+        # Git's own graph handles merges and branch lanes without modifying refs
+        # or fetching from the network. --all includes remote-tracking refs.
+        result = subprocess.run(
+            ["git", "-c", "color.ui=false", "log", "--all", *([] if head.returncode else ["HEAD"]), "--graph",
+             "--topo-order", "--date=short", "--max-count=200",
+             "--format=%h%d %s (%an, %ad)"],
+            cwd=root, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(503, "Git 이력을 읽지 못했습니다") from exc
+    if result.returncode:
+        raise HTTPException(500, "Git 이력을 읽지 못했습니다")
+    lines = result.stdout.splitlines()
+    return {"lines": lines, "empty": not lines}
+
+
 @router.get("/content")
 async def read_file(request: Request, workspace_id: str, path: str) -> dict:
     _, target = await _location(request, workspace_id, path)
