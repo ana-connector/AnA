@@ -104,3 +104,32 @@ async def test_git_summary_distinguishes_staged_and_worktree_changes(checkout):
     assert readme["git_status"] == "AM"
     assert tree["summary"]["staged"] == 1
     assert tree["summary"]["modified"] == 1
+
+
+@pytest.mark.asyncio
+async def test_git_history_includes_remote_tracking_and_detached_head(checkout):
+    root, request = checkout
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.com")
+    git("add", "README.md")
+    git("commit", "-m", "base")
+    base = git("rev-parse", "HEAD")
+    (root / "README.md").write_text("remote commit\n")
+    git("commit", "-am", "remote ahead")
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    git("checkout", "--detach", base)
+    history = await workspace_files.git_history(request, "branch")
+    graph = "\n".join(history["lines"])
+    assert "origin/main" in graph
+    assert "remote ahead" in graph
+    assert "HEAD" in graph
+    assert git("rev-parse", "HEAD") == base
+
+
+@pytest.mark.asyncio
+async def test_git_history_empty_repository(checkout):
+    _, request = checkout
+    assert (await workspace_files.git_history(request, "branch"))["empty"]
