@@ -25,6 +25,7 @@ export type ChatEvent =
         | "replay"
         | "prompt"
         | "prompt_ack"
+        | "queue"
         | "failover"
         | "plan"
         | "subagent"
@@ -66,6 +67,7 @@ export type ChatEvent =
       request_id?: string;
       client_id?: string;
       accepted?: boolean;
+      items?: { client_id: string; text: string; agent: string; started_at: number }[];
       /** Epoch seconds, by the server's clock: when a phase started, or when
        *  a prompt was submitted. Read through the offset learned on connect. */
       started_at?: number;
@@ -382,6 +384,7 @@ export function useChatSocket(initialThreadId: string) {
   // use this to allow a retry on the next socket without losing form input.
   const [connectionVersion, setConnectionVersion] = useState(0);
   const [streaming, setStreaming] = useState(false);
+  const [queued, setQueued] = useState<{ client_id: string; text: string; agent: string; started_at: number }[]>([]);
   const [usage, setUsage] = useState<UsageTotals>({ totalCostUsd: 0, totalTokens: 0 });
   const [hasUnpricedUsage, setHasUnpricedUsage] = useState(false);
   // Agents whose last attempt ended in an error, and what it said. A remote
@@ -569,6 +572,10 @@ export function useChatSocket(initialThreadId: string) {
           }
           return;
         }
+        if (event.type === "queue") {
+          setQueued(event.items ?? []);
+          return;
+        }
         if (event.type === "replay") {
           // Everything that happened while nobody was watching, in order. The
           // turn kept running server-side; this is the catch-up, and the
@@ -590,11 +597,18 @@ export function useChatSocket(initialThreadId: string) {
         }
 
         if (event.type === "prompt") {
-          // Only ever replayed: the client that typed it already showed it.
+          // A prompt enters the transcript only when its turn actually starts.
           turnStartRef.current = messageCountRef.current;
           messageCountRef.current += 1;
           const agent = isAgentName(event.agent ?? "") ? (event.agent as Agent) : pendingAgentRef.current;
           pendingAgentRef.current = agent;
+          setStreaming(true);
+          pendingReasoningRef.current = "";
+          planRef.current = null;
+          setPlan(null);
+          setPlanOutcome(null);
+          setRoute(null);
+          setStatus({ phase: "thinking", agent, count: 0, since: Date.now() });
           setMessages((prev) => [
             ...prev,
             {
@@ -1074,34 +1088,8 @@ export function useChatSocket(initialThreadId: string) {
       } catch {
         return Promise.resolve(false);
       }
-      const showPrompt = () => {
-        turnStartRef.current = messageCountRef.current;
-        messageCountRef.current += 1;
-        // "auto" is resolved server-side; until the route frame arrives,
-        // label the pending reply with whatever ran last.
-        if (agent !== "auto") pendingAgentRef.current = agent;
-        setMessages((prev) => [
-          ...prev,
-          { role: "user", text, agent: agent === "auto" ? pendingAgentRef.current : agent, at: Date.now() },
-        ]);
-        setStreaming(true);
-        // Set before the server says anything: the gap between pressing Enter
-        // and the first frame is exactly where the screen used to go quiet.
-        setStatus({
-          phase: "thinking", agent: agent === "auto" ? pendingAgentRef.current : agent,
-          count: 0, since: Date.now(),
-        });
-        pendingReasoningRef.current = "";
-        // A new turn replaces the previous turn's fan-out rather than
-        // stacking.
-        setPlan(null);
-        planRef.current = null;
-        setPlanOutcome(null);
-        setRoute(null);
-      };
-      if (!retrying) showPrompt();
       return new Promise<boolean>((resolve) => {
-        pendingAckRef.current = { id, resolve, onAccepted: retrying ? showPrompt : () => {} };
+        pendingAckRef.current = { id, resolve, onAccepted: () => {} };
       });
     },
     []
@@ -1117,6 +1105,13 @@ export function useChatSocket(initialThreadId: string) {
       return false;
     }
     return true;
+  }, []);
+
+  const prioritize = useCallback((clientId: string) => {
+    const socket = socketRef.current;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "prioritize", client_id: clientId }));
+    }
   }, []);
 
   /** The server's request_resolved frame removes the card after the gate has
@@ -1183,6 +1178,7 @@ export function useChatSocket(initialThreadId: string) {
     connected,
     connectionVersion,
     streaming,
+    queued,
     usage,
     hasUnpricedUsage,
     failingAgents,
@@ -1203,6 +1199,7 @@ export function useChatSocket(initialThreadId: string) {
     route,
     sendMessage,
     cancel,
+    prioritize,
     answerApproval,
     answerQuestion,
   };

@@ -117,7 +117,7 @@ def client_with_fake_adapter(db_pool, postgres_dsn, monkeypatch, tmp_path):
 # Frames the server sends around the content: which phase the turn is in, which
 # CLI was routed to, which model answered. Positional reads skip them, so a new
 # one does not break tests that are about the content.
-NOISE_FRAMES = {"status", "route", "model", "plan"}
+NOISE_FRAMES = {"status", "route", "model", "plan", "queue", "prompt"}
 
 
 def next_content(ws, skip=NOISE_FRAMES):
@@ -136,8 +136,6 @@ def test_websocket_sends_thread_id_first_then_echoes_prompt(client_with_fake_ada
         ws.send_text("hello")
         # A bare text frame has no agent, so routing runs and announces its
         # choice before the turn streams, and the turn reports its phase.
-        second = ws.receive_json()
-        assert second["type"] == "route"
         second = next_content(ws)
         third = next_content(ws)
 

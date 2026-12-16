@@ -84,7 +84,7 @@ def slow_client(db_pool, postgres_dsn, monkeypatch, tmp_path):
 # Frames the server sends around the content: which phase the turn is in, which
 # CLI was routed to, which model answered. Positional reads skip them, so a new
 # one does not break tests that are about the content.
-NOISE_FRAMES = {"status", "route", "model", "plan"}
+NOISE_FRAMES = {"status", "route", "model", "plan", "queue", "prompt"}
 
 
 def next_content(ws, skip=NOISE_FRAMES):
@@ -133,7 +133,7 @@ def test_cancel_with_nothing_running_still_answers(slow_client):
     with client.websocket_connect("/ws/chat?thread_id=cancel-3") as ws:
         ws.receive_json()  # thread_id
         ws.send_json({"type": "cancel"})
-        event = ws.receive_json()
+        event = next_content(ws)
 
     # A client whose UI thinks a turn is running needs an answer to reset it.
     assert event["type"] == "cancelled"

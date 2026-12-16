@@ -23,6 +23,7 @@ import asyncio
 import contextlib
 import os
 import time
+import uuid
 from collections import deque
 from typing import Awaitable, Callable, Optional
 
@@ -92,7 +93,7 @@ class TurnRunner:
         self.container = container
         self.container_error = container_error
 
-        self.queue: "asyncio.Queue[tuple[str, str, bool]]" = asyncio.Queue()
+        self.queue: "asyncio.Queue[tuple[str, str, bool, str, float]]" = asyncio.Queue()
         self._accepted_ids: set[str] = set()
         self._accepted_order: deque[str] = deque(maxlen=1024)
         self.buffer: list[dict] = []
@@ -132,9 +133,7 @@ class TurnRunner:
             # The finished turn is in history. Prompts still in the queue are
             # not there yet, so keep them for a tab that reconnects between
             # turns. The oldest prompt belongs to the turn just finished.
-            queued = self.queue.qsize()
-            prompts = [item for item in self.buffer if item.get("type") == "prompt"]
-            self.buffer = prompts[-queued:] if queued else []
+            self.buffer = []
             # The same moment is the only one worth reporting to a phone: what
             # the agent finally said, once.
             if frame.get("type") == "result":
@@ -215,20 +214,42 @@ class TurnRunner:
         # started_at travels with it so a client that was not here when the
         # prompt was sent still shows the time it was sent, not the time it
         # happened to reconnect.
-        self.buffer.append(
-            {"type": "prompt", "text": prompt, "agent": agent, "started_at": time.time()}
-        )
         self._idle_since = None
-        await self.queue.put((prompt, agent, plan_mode))
+        await self.queue.put((prompt, agent, plan_mode, client_id or uuid.uuid4().hex, time.time()))
+        await self.broadcast_queue()
+        return True
+
+    def queue_frame(self) -> dict:
+        return {"type": "queue", "items": [
+            {"text": prompt, "agent": agent, "client_id": ident, "started_at": started}
+            for prompt, agent, _plan, ident, started in self.queue._queue
+        ]}
+
+    async def broadcast_queue(self) -> None:
+        frame = self.queue_frame()
+        for sink in tuple(self.sinks):
+            try:
+                await sink(frame)
+            except Exception:
+                self.sinks.discard(sink)
+
+    async def prioritize(self, client_id: str) -> bool:
+        items = self.queue._queue
+        selected = next((item for item in items if item[3] == client_id), None)
+        if selected is None:
+            return False
+        items.remove(selected)
+        items.appendleft(selected)
+        # Never discard other queued requests, including between turns.
+        if self.current_turn_task is not None and not self.current_turn_task.done():
+            self.cancel_current()
+        await self.broadcast_queue()
         return True
 
     def cancel_current(self) -> bool:
-        """Stop the active turn, or discard queued prompts when none is active."""
+        """Stop the active turn without discarding queued prompts."""
         task = self.current_turn_task
         if task is None or task.done():
-            while not self.queue.empty():
-                self.queue.get_nowait()
-            self.buffer = [frame for frame in self.buffer if frame.get("type") != "prompt"]
             for delegation in list(self.gate_session.active_delegations):
                 delegation.cancel()
             return False
@@ -288,15 +309,23 @@ class TurnRunner:
     async def _relay(self) -> None:
         try:
             while not self.closed:
-                prompt, agent, plan_mode = await self.queue.get()
+                prompt, agent, plan_mode, ident, started = await self.queue.get()
                 # Each turn is its own task so a cancel can stop that one turn
                 # without killing the relay.
-                self.current_turn_task = asyncio.create_task(
-                    self._run_turn(prompt, agent, plan_mode)
-                )
+                started_event = asyncio.Event()
+
+                async def run_after_announcement():
+                    await started_event.wait()
+                    await self._run_turn(prompt, agent, plan_mode)
+
+                self.current_turn_task = asyncio.create_task(run_after_announcement())
                 self.current_turn_agent = agent
                 # So an audit row names the CLI that actually made the call.
                 self.gate_session.current_agent = agent
+                await self.emit({"type": "prompt", "text": prompt, "agent": agent,
+                                 "client_id": ident, "started_at": started})
+                await self.broadcast_queue()
+                started_event.set()
                 try:
                     await self.current_turn_task
                 except asyncio.CancelledError:

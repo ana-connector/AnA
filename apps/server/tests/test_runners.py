@@ -170,7 +170,7 @@ async def test_cancel_resolves_pending_approval_as_deny():
 
 
 @pytest.mark.asyncio
-async def test_idle_cancel_discards_queued_prompts():
+async def test_idle_cancel_preserves_queued_prompts():
     hold = asyncio.Event()
     graph = FakeGraph([RESULT], hold=hold)
     runner = _runner(graph)
@@ -195,10 +195,11 @@ async def test_idle_cancel_discards_queued_prompts():
             await asyncio.sleep(0.01)
 
     assert runner.cancel_current() is False
-    assert runner.queue.empty()
+    assert not runner.queue.empty()
     resume.set()
-    await asyncio.sleep(0)
-    assert graph.calls == ["first"]
+    async with asyncio.timeout(2):
+        while graph.calls != ["first", "queued second"]:
+            await asyncio.sleep(0.01)
     assert not any(frame["type"] == "prompt" for frame in runner.buffer)
     await runner.close()
 
@@ -247,7 +248,7 @@ async def test_cancel_active_turn_keeps_queued_prompt():
 
     async def sink(frame):
         if frame["type"] == "cancelled":
-            replay_at_cancel.extend(runner.buffer)
+            replay_at_cancel.extend(runner.queue_frame()["items"])
 
     runner.attach(sink)
     await runner.submit("first", "claude", False)
@@ -261,9 +262,39 @@ async def test_cancel_active_turn_keeps_queued_prompt():
         while graph.calls != ["first", "second"] or runner.busy:
             await asyncio.sleep(0.01)
     assert graph.calls == ["first", "second"]
-    assert [(frame["type"], frame["text"]) for frame in replay_at_cancel] == [
-        ("prompt", "second")
-    ]
+    assert [frame["text"] for frame in replay_at_cancel] == ["second"]
+    await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_prioritize_interrupts_and_preserves_other_requests():
+    hold = asyncio.Event()
+    graph = FakeGraph([TEXT, RESULT], hold=hold)
+    adapter = FakeAdapter()
+    runner = _runner(graph, adapters={"claude": adapter})
+    frames = []
+
+    async def sink(frame):
+        frames.append(frame)
+
+    runner.attach(sink)
+    await runner.submit("first", "claude", False, "1")
+    async with asyncio.timeout(2):
+        while graph.calls != ["first"]:
+            await asyncio.sleep(0.01)
+    await runner.submit("second", "claude", False, "2")
+    await runner.submit("third", "claude", False, "3")
+    assert [item["client_id"] for item in runner.queue_frame()["items"]] == ["2", "3"]
+    assert not await runner.prioritize("missing")
+    assert await runner.prioritize("3")
+    hold.set()
+    async with asyncio.timeout(2):
+        while len(graph.calls) != 3 or runner.busy:
+            await asyncio.sleep(0.01)
+    assert graph.calls == ["first", "third", "second"]
+    assert adapter.terminated == 1
+    assert [frame["text"] for frame in frames if frame["type"] == "prompt"] == graph.calls
+    assert runner.queue_frame()["items"] == []
     await runner.close()
 
 
@@ -291,7 +322,7 @@ async def test_frames_from_a_detached_turn_are_replayed_on_return():
     # streaming reply with nothing above it.
     # started_at rides along so a client that reconnects shows when the prompt
     # was sent rather than when it arrived.
-    assert {k: v for k, v in missed[0].items() if k != "started_at"} == {
+    assert {k: v for k, v in missed[0].items() if k not in ("started_at", "client_id")} == {
         "type": "prompt", "text": "long job", "agent": "claude",
     }
     assert isinstance(missed[0]["started_at"], float)

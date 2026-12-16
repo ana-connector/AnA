@@ -196,6 +196,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
     connected,
     connectionVersion,
     streaming,
+    queued,
     usage,
     failingAgents,
     turnsFinished,
@@ -213,6 +214,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
     route,
     sendMessage,
     cancel,
+    prioritize,
     answerApproval,
     answerQuestion,
   } = useChatSocket(sessionId);
@@ -644,6 +646,25 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
 
         {/* Outside the scroll area and never shrinking, so the composer stays
             on screen no matter how long the transcript gets. */}
+        {queued.length > 0 && (
+          <section aria-label="대기 중인 요청" className="mx-auto w-full max-w-[68ch] px-4 pt-2">
+            <p className="text-xs text-muted-foreground">대기 중인 요청 · 현재 작업이 끝나면 순서대로 실행됩니다</p>
+            {queued.map((item) => (
+              <div key={item.client_id} className="flex items-center gap-2 border-b py-2 text-sm">
+                <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{item.text}</span>
+                <button type="button" disabled={!connected} onClick={() => {
+                  if (window.confirm("현재 작업을 중단하고 이 요청을 먼저 실행할까요? 이미 수행된 파일 변경과 다른 대기 요청은 유지됩니다.")) {
+                    prioritize(item.client_id);
+                  }
+                }}
+                  className="shrink-0 rounded border px-2 py-1 text-xs disabled:opacity-50"
+                  title="현재 작업을 중단하고 이 요청을 먼저 실행합니다. 이미 수행된 변경은 유지됩니다.">
+                  지금 바로 보내기
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
         <Composer
           key={sessionId}
           sessionId={sessionId}

@@ -84,7 +84,7 @@ export function Composer({
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!value.trim() || !connected || streaming || submitting) return;
+    if (!value.trim() || !connected || submitting) return;
     const sent = value;
     setSubmitting(true);
     try {
@@ -125,7 +125,7 @@ export function Composer({
         />
         <InputGroupAddon align="block-end">
           <span id={hintId} className="min-w-0 flex-1 text-xs font-normal text-muted-foreground" role="status">
-            {!connected ? "연결 중입니다. 작성한 내용은 보관됩니다." : submitting ? "메시지를 보내는 중…" : streaming ? "응답 중에도 다음 메시지를 작성할 수 있습니다." : "Enter로 보내기 · Shift+Enter로 줄바꿈"}
+            {!connected ? "연결 중입니다. 작성한 내용은 보관됩니다." : submitting ? "메시지를 보내는 중…" : streaming ? "보낸 메시지는 현재 작업이 끝나면 실행됩니다." : "Enter로 보내기 · Shift+Enter로 줄바꿈"}
           </span>
           {streaming ? (
             <InputGroupButton
@@ -139,19 +139,18 @@ export function Composer({
             >
               <SquareIcon />
             </InputGroupButton>
-          ) : (
+          ) : null}
             <InputGroupButton
               type="submit"
               size="icon-sm"
               variant="default"
-              className="ml-auto"
+              className={streaming ? "" : "ml-auto"}
               disabled={!connected || !value.trim() || submitting}
               aria-label="메시지 보내기"
               title="보내기 (Enter)"
             >
               <SendIcon />
             </InputGroupButton>
-          )}
         </InputGroupAddon>
       </InputGroup>
     </form>

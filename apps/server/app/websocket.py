@@ -595,6 +595,8 @@ def _parse_client_frame(data: str) -> ClientFrame:
         return ClientFrame(kind="prompt", prompt=data)
     if payload.get("type") == "cancel":
         return ClientFrame(kind="cancel")
+    if payload.get("type") == "prioritize":
+        return ClientFrame(kind="prioritize", client_id=str(payload.get("client_id") or "")[:128])
     if payload.get("type") == "approval":
         return ClientFrame(
             kind="approval",
@@ -868,6 +870,8 @@ async def chat_ws(websocket: WebSocket) -> None:
                 }
             )
 
+    await websocket.send_json(runner.queue_frame())
+
     gate_registry = app.state.gate_registry
     try:
         while True:
@@ -915,8 +919,7 @@ async def chat_ws(websocket: WebSocket) -> None:
                         "started_at": time.time(),
                     })
                 else:
-                    # No turn is in flight; queued prompts were discarded, so
-                    # acknowledge the cancellation to reset the client.
+                    # No turn is in flight; queued prompts remain intact.
                     with contextlib.suppress(Exception):
                         await websocket.send_json(
                             {
@@ -927,9 +930,12 @@ async def chat_ws(websocket: WebSocket) -> None:
                             }
                         )
                 continue
+            if frame.kind == "prioritize":
+                if not await runner.prioritize(frame.client_id):
+                    await websocket.send_json(runner.queue_frame())
+                continue
             # Queued rather than run inline: concurrent prompts are processed in
-            # order instead of interrupting the turn in flight. Cancel keeps
-            # queued prompts when a turn is running and discards them otherwise.
+            # order instead of interrupting the turn in flight.
             accepted = await runner.submit(frame.prompt, frame.agent, frame.plan_mode, frame.client_id)
             if frame.client_id:
                 await websocket.send_json({"type": "prompt_ack", "client_id": frame.client_id,
