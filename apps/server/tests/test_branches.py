@@ -36,6 +36,19 @@ async def test_branch_gets_its_own_checkout_inside_the_project(repo):
     assert (repo / "a.txt").read_text(encoding="utf-8") == "base\n"
 
 
+async def test_explicit_git_branch_name_is_validated_and_never_reused(repo):
+    checkout = await branches.create(str(repo), "readable", branch_name="feat/readable")
+    assert checkout.branch == "feat/readable"
+    assert _git("branch", "--show-current", cwd=checkout.path) == "feat/readable"
+
+    with pytest.raises(branches.BranchError):
+        await branches.create(str(repo), "second", branch_name="feat/readable")
+    with pytest.raises(branches.BranchError):
+        await branches.create(str(repo), "third", branch_name="bad branch")
+    assert not (repo / ".ana" / "branches" / "second").exists()
+    assert not (repo / ".ana" / "branches" / "third").exists()
+
+
 async def test_two_branches_work_in_parallel_without_touching_each_other(repo):
     auth = await branches.create(str(repo), "auth")
     pay = await branches.create(str(repo), "payments")

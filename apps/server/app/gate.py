@@ -145,6 +145,8 @@ class DelegateRequest(BaseModel):
     title: str = ""
     prompt: str = ""
     task_id: str = ""
+    name: str = ""
+    branch: str = ""
 
 
 @router.post("/gate/delegate")
@@ -160,6 +162,11 @@ async def gate_delegate(
         raise HTTPException(status_code=409, detail="no worker runner for this session")
     if not body.task_id and (not body.title.strip() or not body.prompt.strip()):
         raise HTTPException(status_code=422, detail="title and prompt are required")
+    if body.name.strip() or body.branch.strip():
+        return await session.delegate_worker(
+            body.title.strip()[:120], body.prompt.strip(), body.task_id.strip(),
+            body.name.strip(), body.branch.strip(),
+        )
     return await session.delegate_worker(
         body.title.strip()[:120], body.prompt.strip(), body.task_id.strip()
     )

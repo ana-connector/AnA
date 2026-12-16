@@ -216,6 +216,23 @@ def test_delegate_endpoint_runs_the_bound_worker(client):
     assert called[-1] == ("", "", "existing-task")
 
 
+def test_delegate_endpoint_forwards_explicit_branch_names(client):
+    session = _register(client, "named-worker", [])
+    called = []
+
+    async def delegate(*args):
+        called.append(args)
+        return {"status": "done", "output": "ok"}
+
+    session.delegate_worker = delegate
+    response = client.post(
+        "/gate/delegate", headers={"x-ana-gate-token": session.token},
+        json={"title": "작업", "prompt": "Do it", "name": "Readable", "branch": "feat/work"},
+    )
+    assert response.status_code == 200
+    assert called == [("작업", "Do it", "", "Readable", "feat/work")]
+
+
 def test_lead_can_call_delegate_mcp_but_worker_cannot(client):
     session = _register(client, "delegate-scope", [])
     headers = {"x-ana-gate-token": session.token}
