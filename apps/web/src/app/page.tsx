@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { createWorkspace, fetchWorkspaces, type WorkspaceSummary } from "@/lib/api";
+import { createWorkspace, type WorkspaceSummary } from "@/lib/api";
+import { refreshWorkspaces, useWorkspaces } from "@/hooks/use-workspaces";
+import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { Logo } from "@/components/logo";
 import { PageShell } from "@/components/page-shell";
 import { useTabs } from "@/components/tabs";
@@ -25,40 +27,12 @@ export default function StartPage() {
   // given a job, not a page you keep open beside the job. Opening a
   // workspace from the sidebar instead adds a tab and leaves this one alone.
   const { openHere } = useTabs();
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
-  const [loadError, setLoadError] = useState(false);
+  const { workspaces, loadError } = useWorkspaces();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const loadState = useRef({ mounted: false, request: 0 });
-
-  const refresh = useCallback(() => {
-    const request = ++loadState.current.request;
-    return fetchWorkspaces().then(
-      (items) => {
-        if (loadState.current.mounted && loadState.current.request === request) {
-          setWorkspaces(items);
-          setLoadError(false);
-        }
-      },
-      () => {
-        if (loadState.current.mounted && loadState.current.request === request) setLoadError(true);
-      },
-    );
-  }, []);
-
-  useEffect(() => {
-    const state = loadState.current;
-    state.mounted = true;
-    void refresh();
-    return () => {
-      state.mounted = false;
-      state.request++;
-    };
-  }, [refresh]);
-
-  const open = useCallback((workspace: WorkspaceSummary) => {
+  const open = useCallback((workspace: Pick<WorkspaceSummary, "id" | "name" | "path" | "icon">) => {
     window.localStorage.setItem("ana_thread_id", workspace.id);
     openHere(`/${encodeURIComponent(workspace.id)}`, {
       title: workspace.name,
@@ -76,7 +50,8 @@ export default function StartPage() {
       // Straight into the new conversation: creating a workspace is something
       // you do because you are about to work in it.
       const created = await createWorkspace(name, path);
-      open({ ...created, icon: "" } as WorkspaceSummary);
+      publishWorkspaceChange({ list: true });
+      open({ ...created, icon: "" });
     } catch (e) {
       setError(String(e));
     } finally {
@@ -130,7 +105,7 @@ export default function StartPage() {
           {loadError && (
             <div role="alert" className="rounded-lg border border-border p-3 text-sm">
               <p>워크스페이스를 불러오지 못했습니다. 연결을 확인해 주세요.</p>
-              <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => void refresh()}>다시 시도</Button>
+              <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => void refreshWorkspaces()}>다시 시도</Button>
             </div>
           )}
           {workspaces === null && loadError ? null : workspaces === null ? (

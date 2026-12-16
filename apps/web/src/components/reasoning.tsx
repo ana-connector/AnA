@@ -20,22 +20,22 @@ export function Reasoning({
   if (!text.trim()) return null;
 
   return (
-    <div className="ms-4">
+    <div className="min-w-0 rounded-lg border bg-muted/30">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-2 text-left text-base text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className="workspace-action workbench-touch flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
       >
         {open ? <ChevronDownIcon className="size-4" /> : <ChevronRightIcon className="size-4" />}
         <BrainIcon className="size-4" />
         <span className={streaming ? "shimmer" : undefined}>
-          {streaming ? "Thinking…" : "생각 과정"}
+          {streaming ? "생각 중…" : "생각 과정"}
         </span>
-        <span className="ml-auto">{text.length.toLocaleString()}자</span>
+        <span className="ml-auto text-xs tabular-nums">{text.length.toLocaleString()}자</span>
       </button>
       {open && (
-        <pre className="ms-4 max-h-64 overflow-auto px-2 py-2 text-base leading-relaxed whitespace-pre-wrap text-muted-foreground">
+        <pre className="workbench-expand max-h-64 overflow-auto border-t px-3 py-3 font-sans text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-muted-foreground">
           {text}
         </pre>
       )}

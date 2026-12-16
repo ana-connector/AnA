@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { CopyIcon, NetworkIcon } from "lucide-react";
@@ -19,6 +19,9 @@ import { ToolCalls } from "@/components/tool-calls";
 import { fetchTurnDetail, type HistoryBlock, type HistoryTurn } from "@/lib/api";
 import { useTabs } from "@/components/tabs";
 import { agentHref } from "@/lib/workspace-routes";
+import { dev, type TaskState } from "@/lib/development";
+import { TaskRecord } from "@/components/workspace-task-status";
+import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { publishLiveAgents } from "@/lib/agent-live";
 // Loaded when a turn actually has a fan-out to draw: the graph brings its own
 // layout library (@xyflow) and its stylesheet, which is a large part of a
@@ -220,6 +223,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
     loadingOlder,
     loadOlder,
     workspaceName,
+    preferredAgent,
     approvals,
     questions,
     status,
@@ -262,6 +266,20 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
   // The draft itself lives in the composer, so typing does not re-render the
   // transcript; this only lets the starter buttons fill it.
   const composerRef = useRef<ComposerHandle>(null);
+  const conversationLayout = useRef<HTMLDivElement>(null);
+  const conversationViewport = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const layout = conversationLayout.current;
+    const viewport = conversationViewport.current;
+    if (!layout || !viewport) return;
+    const align = () => layout.style.setProperty(
+      "--conversation-scrollbar", `${viewport.offsetWidth - viewport.clientWidth}px`,
+    );
+    const resize = new ResizeObserver(align);
+    resize.observe(viewport);
+    align();
+    return () => resize.disconnect();
+  }, []);
   const [selectedQuote, setSelectedQuote] = useState<{
     sessionId: string; text: string; x: number; y: number; answer: HTMLElement;
   } | null>(null);
@@ -318,13 +336,50 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
     openSubagent(task.workspace_id ? `/${encodeURIComponent(task.workspace_id)}` : agentHref(sessionId, task.id, turnId, lastPromptAt), { title: task.title, detail: task.branch ?? task.agent });
   };
 
-  // Finished turns are what create and rename sessions, so the sidebar list is
-  // refetched when the count of completed turns changes rather than on a timer.
-  const completedTurns = useMemo(
-    () => messages.filter((m) => m.role === "user").length,
-    [messages]
-  );
+  const [taskStates, setTaskStates] = useState<TaskState[]>([]);
+  const activeTasks = taskStates.some((task) => task.status === "queued" || task.status === "running");
+  useEffect(() => {
+    const controller = new AbortController();
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      void dev<{ tasks: TaskState[] }>(sessionId, "/tasks", { signal: controller.signal })
+        .then(({ tasks }) => {
+          if (!controller.signal.aborted) setTaskStates(tasks.filter((task) => task.thread_id === sessionId));
+        }).catch(() => {});
+    };
+    refresh();
+    const timer = activeTasks || streaming ? window.setInterval(refresh, 2300) : undefined;
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [sessionId, activeTasks, streaming, turnsFinished]);
+  const tasksByPrompt = useMemo(() => {
+    const groups = new Map<string, TaskState[]>();
+    for (const task of taskStates) {
+      const siblings = groups.get(task.client_id) ?? [];
+      groups.set(task.client_id, [...siblings, task]);
+    }
+    return groups;
+  }, [taskStates]);
 
+  const messagePrompts = useMemo(() => {
+    const prompts: (string | undefined)[] = [];
+    let current: string | undefined;
+    for (const message of messages) {
+      if (message.role === "user") current = message.clientId;
+      prompts.push(current);
+    }
+    return prompts;
+  }, [messages]);
+  const currentPromptId = messagePrompts.at(-1);
+  const durablePlan = currentPromptId ? tasksByPrompt.has(currentPromptId) : false;
+
+  const taskWorkspaces = plan?.tasks.flatMap((task) => task.workspace_id ?? []).join(" ") ?? "";
+  useEffect(() => {
+    if (taskWorkspaces) publishWorkspaceChange({ list: true });
+  }, [taskWorkspaces]);
+
+  useEffect(() => {
+    if (turnsFinished) publishWorkspaceChange({ list: true, files: "all" });
+  }, [turnsFinished]);
 
   // Whether the lead has started writing its answer for the turn in flight.
   // Once it has, the plan card folds itself: its canvas and task list sit below
@@ -373,7 +428,6 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
       // overwrite it for a moment on every visit.
       title={workspaceName ?? ""}
       fill
-      sidebarReloadKey={completedTurns}
       usage={{
         refreshKey: turnsFinished,
         totalCostUsd: usage.totalCostUsd,
@@ -411,7 +465,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
           </>
       }
     >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div ref={conversationLayout} className="conversation-layout flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* A phone shows one screen at a time, and the one thing that cannot
             wait is the request blocking the turn. Above the transcript, not
             inside it: the transcript is scrolled to its end, so anything
@@ -442,8 +496,8 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
 
         <MessageScrollerProvider autoScroll>
           <MessageScroller className="min-h-0 flex-1">
-            <MessageScrollerViewport>
-              <MessageScrollerContent className="mx-auto w-full max-w-[68ch] gap-7 px-4 pt-6 pb-12 leading-relaxed">
+            <MessageScrollerViewport ref={conversationViewport} style={{ scrollbarGutter: "stable both-edges" }} aria-label="대화 본문">
+              <MessageScrollerContent className="conversation-column gap-8 pt-7 pb-12 text-base leading-[1.7]">
                 {/* A fresh conversation used to be a blank rectangle above
                     the composer, which says nothing about what this thing
                     does or what it may do on your behalf. */}
@@ -453,7 +507,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                     turns in it. */}
                 {loadingHistory && messages.length === 0 && (
                   <MessageScrollerItem messageId="loading">
-                    <div className="mx-auto flex w-full max-w-[68ch] flex-col gap-6 py-6">
+                    <div className="mx-auto flex w-full flex-col gap-6 py-6">
                       <div className="flex flex-col items-end gap-2">
                         <Skeleton className="h-9 w-2/5 rounded-xl" />
                       </div>
@@ -497,7 +551,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                               key={starter}
                               variant="outline"
                               size="sm"
-                              className="h-auto min-h-10 justify-start whitespace-normal px-3 py-2 text-left font-normal"
+                              className="workbench-touch h-auto min-h-10 justify-start whitespace-normal px-3 py-2 text-left font-normal motion-safe:active:scale-[.985]"
                               onClick={() => composerRef.current?.fill(starter)}
                             >
                               {starter}
@@ -548,7 +602,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                       // shape, not a record of work.
                       <div className="flex min-w-0 flex-col gap-1">
                         <div className="flex items-center gap-2 text-xs tracking-wide text-muted-foreground">
-                          <span>나</span>
+                          <span>{message.internal ? "시스템" : "나"}</span>
                           {message.at ? (
                             <Tooltip>
                               <TooltipTrigger
@@ -563,6 +617,18 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                         {/* The user's own text is not markdown; showing it
                             verbatim keeps their formatting intact. */}
                         <p className="min-w-0 font-medium whitespace-pre-wrap">{message.text}</p>
+                        {message.clientId && (tasksByPrompt.get(message.clientId)?.length ?? 0) > 0 && <section aria-label="하위 작업" className="mt-2 space-y-2">
+                          <p className="text-xs font-medium text-muted-foreground">
+                            완료 {tasksByPrompt.get(message.clientId)?.filter((task) => task.status === "done").length}/{tasksByPrompt.get(message.clientId)?.length}
+                          </p>
+                          {tasksByPrompt.get(message.clientId)?.map((task) => {
+                            const branch = task.workspace_id;
+                            const retired = task.merge?.status === "merged" || task.merge?.status === "empty";
+                            return <TaskRecord key={task.id} task={task} onOpen={branch && !retired
+                              ? () => openSubagent(`/${encodeURIComponent(branch)}`, { title: task.title, detail: task.branch })
+                              : undefined} />;
+                          })}
+                        </section>}
                       </div>
                     ) : (
                       // The agent's reply is not a chat message, it is the
@@ -622,7 +688,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                             running={streaming && index === messages.length - 1}
                           />
                         </div>
-                        {message.plan && (
+                        {message.plan && !tasksByPrompt.has(messagePrompts[index] ?? "") && (
                           <PlanGraph
                             plan={message.plan}
                             onSelectTask={(task) => openTask(task, message.turnId)}
@@ -636,7 +702,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
 
                 {/* The current turn's fan-out, above the approvals it may
                     still be waiting on. */}
-                {planOutcome && !plan && (
+                {planOutcome && !plan && !durablePlan && (
                   // A Plan toggle that silently changes nothing looks broken:
                   // say that the lead planned and chose to answer alone.
                   <MessageScrollerItem messageId="plan-outcome">
@@ -648,7 +714,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                   </MessageScrollerItem>
                 )}
 
-                {plan && (
+                {plan && !durablePlan && (
                   <MessageScrollerItem messageId="plan">
                     <PlanGraph
                       plan={plan}
@@ -704,7 +770,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
         {/* Outside the scroll area and never shrinking, so the composer stays
             on screen no matter how long the transcript gets. */}
         {queued.length > 0 && (
-          <section aria-label="대기 중인 요청" className="mx-auto w-full max-w-[68ch] px-4 pt-2">
+          <section aria-label="대기 중인 요청" className="conversation-column pt-2">
             <p className="text-xs text-muted-foreground">대기 중인 요청 · 현재 작업이 끝나면 순서대로 실행됩니다</p>
             {queued.map((item) => (
               <div key={item.client_id} className="flex items-center gap-2 border-b py-2 text-sm">
@@ -727,7 +793,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
           sessionId={sessionId}
           ref={composerRef}
           // Always "auto": the routing ladder picks the CLI per message.
-          onSubmit={(text) => sendMessage(text, "auto")}
+          onSubmit={(text) => sendMessage(text, preferredAgent)}
           onCancel={cancel}
           streaming={streaming}
           connected={connected}

@@ -23,6 +23,8 @@ from pydantic import BaseModel
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from apps.server.app.capabilities import router as capabilities_router
+from apps.server.app.workspace_development import router as workspace_development_router
+from apps.server.app.workspace_processes import WorkspaceProcesses
 from apps.server.app.workspace_files import router as workspace_files_router
 from apps.server.app import scheduler
 from apps.server.app.runners import RunnerRegistry
@@ -161,6 +163,12 @@ async def lifespan(app: FastAPI):
     await run_audit_migrations(pool)
     await run_secret_migrations(pool)
     await run_workspace_migrations(pool)
+    async with pool.connection() as conn:
+        await conn.execute(
+            """UPDATE workspace_task_state
+               SET state = state || '{"status":"error","error":"서버가 재시작되어 작업이 중단되었습니다."}'::jsonb
+               WHERE state->>'status' IN ('running', 'queued')"""
+        )
     await run_schedules_migrations(pool)
     # ANA's own repository as a workspace, when it is mounted: the agent that
     # edits this file is reachable from the same list, and under the same gate,
@@ -172,6 +180,7 @@ async def lifespan(app: FastAPI):
         await checkpointer.setup()
 
         app.state.pool = pool
+        app.state.workspace_processes = WorkspaceProcesses(pool)
         app.state.embedding_model = EmbeddingModel()
         # Warmed here rather than on the first turn. The first embedding
         # loads the ONNX model and builds its session, which on a small
@@ -217,6 +226,7 @@ async def lifespan(app: FastAPI):
         # Every runner, with its CLI subprocesses and gate tokens, belongs to
         # this process: shutting down without closing them leaves orphans.
         await app.state.runners.close_all()
+        await app.state.workspace_processes.close()
 
     await pool.close()
 
@@ -226,6 +236,7 @@ app.include_router(chat_router)
 app.include_router(gate_router)
 app.include_router(capabilities_router)
 app.include_router(workspace_files_router)
+app.include_router(workspace_development_router)
 
 
 @app.middleware("http")
@@ -256,7 +267,7 @@ async def cors_for_allowed_origins(request: Request, call_next):
         response.headers["Access-Control-Allow-Methods"] = (
             "GET, POST, PATCH, PUT, DELETE, OPTIONS"
         )
-        response.headers["Access-Control-Allow-Headers"] = "content-type"
+        response.headers["Access-Control-Allow-Headers"] = "content-type,x-ana-workspace-key"
         response.headers["Vary"] = "Origin"
     return response
 
@@ -409,6 +420,7 @@ class BranchCreate(BaseModel):
     # which for a name with no ASCII in it is a digest nobody can read, so the
     # UI offers this field.
     branch: str | None = None
+    start_ref: str = ""
     # An emoji or a small image as a data URL, as for a workspace.
     icon: str | None = None
 
@@ -430,7 +442,7 @@ async def add_branch(request: Request, project_id: str, body: BranchCreate) -> d
             project_id=project_id,
             name=body.name,
             branch=body.branch,
-            icon=body.icon or "",
+            icon=body.icon or "", start_ref=body.start_ref,
         )
     except BranchError as exc:
         # Every one of these is something the user can act on — not a git
@@ -550,6 +562,12 @@ async def delete_workspace(
             await delete_project_branches(pool, workspace_id)
         if not await forget_workspace(pool, workspace_id, purge=purge):
             raise HTTPException(status_code=404, detail="no such workspace")
+    processes = getattr(request.app.state, "workspace_processes", None)
+    if processes is not None:
+        await processes.stop_workspace(workspace_id)
+    runners = getattr(request.app.state, "runners", None)
+    if runners is not None:
+        await runners.drop(workspace_id)
     # The container is named after the workspace, so one left running would
     # outlive the thing that asked for it — holding its published ports, and
     # waiting to be inherited by whatever next takes this id.

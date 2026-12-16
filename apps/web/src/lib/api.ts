@@ -71,8 +71,8 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
-export function fetchWorkspaceGitHistory(workspaceId: string) {
-  return api<{ commits: GitCommit[]; empty: boolean }>(`/workspaces/${encodeURIComponent(workspaceId)}/files/history`);
+export function fetchWorkspaceGitHistory(workspaceId: string, signal?: AbortSignal) {
+  return api<{ commits: GitCommit[]; empty: boolean }>(`/workspaces/${encodeURIComponent(workspaceId)}/files/history`, { signal });
 }
 
 export type GitCommit = { id: string; parents: string[]; refs: string; subject: string; author: string; date: string };
@@ -104,6 +104,8 @@ export type HistoryTurn = {
     model?: string | null;
     rung?: string;
     blocks?: HistoryBlock[];
+    client_id?: string;
+    internal_turn?: boolean;
     subagents?: {
       id: string;
       title: string;
@@ -320,6 +322,8 @@ export type WorkspaceSummary = {
   branch: string;
   /** The project branch a branch merges back into. "" for a project. */
   base_branch: string;
+  conversation_of?: string | null;
+  preferred_agent?: string;
 };
 
 export type MergeResult = {
@@ -367,9 +371,9 @@ export async function fetchWorkspaceAgents(workspaceId: string): Promise<Workspa
   return result.agents;
 }
 
-export async function fetchWorkspaceFiles(workspaceId: string, path = "") {
+export async function fetchWorkspaceFiles(workspaceId: string, path = "", signal?: AbortSignal) {
   return api<WorkspaceFileListing>(
-    `/workspaces/${encodeURIComponent(workspaceId)}/files?path=${encodeURIComponent(path)}`
+    `/workspaces/${encodeURIComponent(workspaceId)}/files?path=${encodeURIComponent(path)}`, { signal }
   );
 }
 
@@ -409,14 +413,15 @@ export async function createBranch(
   name: string,
   /** The git branch ("feat/abc"). Omitted, the server derives one from the
    *  name — which for a name with no ASCII in it is a digest nobody reads. */
-  branch?: string
+  branch?: string,
+  startRef?: string,
 ): Promise<WorkspaceSummary> {
   const response = await fetch(
     `${apiBase()}/workspaces/${encodeURIComponent(projectId)}/branches`,
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, branch: branch?.trim() || null }),
+      body: JSON.stringify({ name, branch: branch?.trim() || null, start_ref: startRef?.trim() ?? "" }),
     }
   );
   if (!response.ok) {

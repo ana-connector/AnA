@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/markdown";
+import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { PageShell } from "@/components/page-shell";
 import { ApiError, readWorkspaceFile, saveWorkspaceFile, workspaceFilePreviewUrl } from "@/lib/api";
 
@@ -52,7 +53,7 @@ export default function FilePage({ sessionId, path }: { sessionId: string; path:
       setRevision(result.revision);
       setError("");
       try { sessionStorage.removeItem(draftKey); } catch { /* Storage may be off. */ }
-      window.dispatchEvent(new Event("ana:files-changed"));
+      publishWorkspaceChange({ files: sessionId });
     } catch (cause) {
       setError(cause instanceof ApiError && cause.status === 409
         ? "에이전트나 다른 탭에서 파일을 수정했습니다. 내용을 복사해 둔 뒤 다시 불러오세요."

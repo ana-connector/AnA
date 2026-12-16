@@ -78,4 +78,8 @@ function TabsContent({ className, ...props }: TabsPrimitive.Panel.Props) {
   )
 }
 
-export { Tabs, TabsList, TabsTrigger, TabsContent, tabsListVariants }
+function SlidingTabsIndicator(props: TabsPrimitive.Indicator.Props) {
+  return <TabsPrimitive.Indicator aria-hidden data-slot="tabs-indicator" {...props} />
+}
+
+export { Tabs, TabsList, TabsTrigger, TabsContent, SlidingTabsIndicator, tabsListVariants }

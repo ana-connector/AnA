@@ -1,18 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, use } from "react";
+import { useEffect, useState, use } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   fetchWorkspaceCapabilities,
-  fetchWorkspaces,
-  type WorkspaceSummary,
 } from "@/lib/api";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { WorkspaceEditor } from "@/components/workspace-editor";
 import { PageShell } from "@/components/page-shell";
+import { useTabs } from "@/components/tabs";
+import { refreshWorkspaces, useWorkspaces } from "@/hooks/use-workspaces";
+import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { notify } from "@/lib/notify";
 
 /** One workspace's own page: what it is called, where it works, and whether it
@@ -20,29 +20,10 @@ import { notify } from "@/lib/notify";
  *  which keeps the list itself to one line per project. */
 export default function WorkspacePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const router = useRouter();
-  const [workspace, setWorkspace] = useState<WorkspaceSummary | null | undefined>(undefined);
+  const { close, openHere } = useTabs();
+  const { workspaces, loadError } = useWorkspaces();
+  const workspace = workspaces?.find((item) => item.id === id);
   const [selfWorkspaceId, setSelfWorkspaceId] = useState<string | null>(null);
-  const loadState = useRef({ mounted: false, request: 0 });
-
-  const load = useCallback(() => {
-    const request = ++loadState.current.request;
-    return fetchWorkspaces().then((all) => {
-      if (loadState.current.mounted && loadState.current.request === request) {
-        setWorkspace(all.find((w) => w.id === id) ?? null);
-      }
-    });
-  }, [id]);
-
-  useEffect(() => {
-    const state = loadState.current;
-    state.mounted = true;
-    void load();
-    return () => {
-      state.mounted = false;
-      state.request++;
-    };
-  }, [load]);
 
   useEffect(() => {
     let active = true;
@@ -52,7 +33,14 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
     return () => { active = false; };
   }, []);
 
-  if (workspace === undefined) {
+  if (loadError && !workspaces) {
+    return <PageShell title="워크스페이스">
+      <p role="alert" className="text-sm text-destructive">워크스페이스를 불러오지 못했습니다.</p>
+      <Button variant="outline" className="w-fit" onClick={() => void refreshWorkspaces()}>다시 시도</Button>
+    </PageShell>;
+  }
+
+  if (!workspaces) {
     return (
       <PageShell title="워크스페이스">
         <Skeleton className="h-8 w-40" />
@@ -61,7 +49,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
     );
   }
 
-  if (workspace === null) {
+  if (!workspace) {
     return (
       <PageShell title="워크스페이스">
         <Alert variant="destructive">
@@ -96,7 +84,7 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
         isSelf={workspace.id === selfWorkspaceId}
         onSaved={async () => {
           notify.success("워크스페이스 저장됨", "변경 사항은 다음 턴부터 적용됩니다.");
-          await load();
+          publishWorkspaceChange({ list: true });
         }}
         onDeleted={() => {
           // The stored conversation is gone, so a chat that reopened this id
@@ -104,7 +92,9 @@ export default function WorkspacePage({ params }: { params: Promise<{ id: string
           if (window.localStorage.getItem("ana_thread_id") === workspace.id) {
             window.localStorage.removeItem("ana_thread_id");
           }
-          router.push("/");
+          publishWorkspaceChange({ list: true });
+          close(`/${encodeURIComponent(id)}`);
+          openHere("/");
         }}
       />
     </PageShell>

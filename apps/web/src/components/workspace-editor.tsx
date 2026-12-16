@@ -33,6 +33,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { WorkspaceIcon } from "@/components/workspace-icon";
+import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { fileToIcon } from "@/lib/icon-file";
 import { WorkspaceSettings } from "@/components/workspace-settings";
 
@@ -115,6 +116,7 @@ export function WorkspaceEditor({
     setDeleting(true);
     try {
       await forgetWorkspace(workspace.id, forceDelete);
+      publishWorkspaceChange({ files: "all" });
       setConfirming(false);
       setForceDelete(false);
       await onDeleted();
@@ -141,6 +143,7 @@ export function WorkspaceEditor({
     setMerging(true);
     try {
       setMerge(await mergeBranch(workspace.id, commitProject));
+      publishWorkspaceChange({ files: "all" });
       setError(null);
       await onSaved();
     } catch (e) {

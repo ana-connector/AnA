@@ -317,6 +317,18 @@ class GateRegistry:
 
     # --- answers that arrive from somewhere other than the browser ------------
 
+    def pending_requests(self) -> list[dict]:
+        requests = []
+        for ident, session in self._requests.items():
+            pending = session.pending.get(ident)
+            if pending is not None and not pending.future.done():
+                requests.append({
+                    "id": ident, "thread_id": session.thread_id,
+                    "workspace": session.workspace_name,
+                    "kind": "question" if pending.questions is not None else "approval",
+                })
+        return requests
+
     def session_for_request(self, request_id: str) -> Optional[GateSession]:
         """Which conversation a pending request belongs to, by its id alone."""
         return self._requests.get(request_id)

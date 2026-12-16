@@ -18,8 +18,8 @@ export function PageShell({
   barActions,
   center,
   fill,
+  wide,
   usage,
-  sidebarReloadKey = 0,
   children,
 }: {
   /** What the tab is called. Empty while the page does not know yet — a tab
@@ -37,14 +37,13 @@ export function PageShell({
   /** Hands the whole panel to the page, with no column and no padding. For a
    *  page that is one surface — a conversation, or the browser tab's frame. */
   fill?: boolean;
+  wide?: boolean;
   /** Small status that belongs beside the tabs rather than under the page:
    *  whether the socket is up, which CLI answered. Not buttons. */
   barActions?: ReactNode;
   /** What this conversation has spent, for the status bar. Left out by a
    *  page that is not a conversation; the bar still shows the limits. */
   usage?: ShellUsage;
-  /** Bumped when a turn finishes, so the sidebar's list follows along. */
-  sidebarReloadKey?: number;
   children: ReactNode;
 }) {
   useTabTitle(title);
@@ -59,9 +58,8 @@ export function PageShell({
     setMeta({
       barActions: barActions ?? null,
       usage: usage ?? null,
-      sidebarReloadKey,
     });
-  }, [pane, barActions, usage, sidebarReloadKey, setMeta]);
+  }, [pane, barActions, usage, setMeta]);
 
   useLayoutEffect(() => {
     if (pane) return;
@@ -74,7 +72,8 @@ export function PageShell({
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
       <div
         className={cn(
-          "mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-6 sm:px-6",
+          "mx-auto flex w-full min-w-0 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6",
+          wide ? "max-w-[96rem]" : "max-w-4xl",
           // Auto margins rather than justify-center: a centred flex child
           // that outgrows its scroll container has its top cut off, and an
           // auto margin simply stops giving room.

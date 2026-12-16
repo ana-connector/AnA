@@ -41,6 +41,8 @@ export type ChatEvent =
       workspace?: string;
       workspace_id?: string;
       workspace_name?: string;
+      preferred_agent?: string;
+      internal?: boolean;
       from_rung?: string;
       to_rung?: string;
       /** The divider text for a model switch, composed by the server. */
@@ -115,6 +117,8 @@ export type MessageBlock =
 
 export type ChatMessage = {
   role: "user" | "agent";
+  clientId?: string;
+  internal?: boolean;
   /** The reply as one string — what history restore has, and what a copy of
    *  the message should contain. `blocks` carries the ordering. */
   text: string;
@@ -296,7 +300,9 @@ function messagesFromTurns(turns: HistoryTurn[]): ChatMessage[] {
     const finishedAt = Date.parse(turn.created_at);
     restored.push({
       role: "user",
-      text: turn.prompt,
+      clientId: turn.meta?.client_id,
+      internal: turn.meta?.internal_turn,
+      text: turn.meta?.internal_turn ? "하위 작업 결과 취합" : turn.prompt,
       agent,
       at: Number.isNaN(finishedAt) ? undefined : finishedAt,
     });
@@ -434,6 +440,7 @@ export function useChatSocket(initialThreadId: string) {
   // A workspace owns exactly one conversation, so its name is the name of the
   // conversation too.
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
+  const [preferredAgent, setPreferredAgent] = useState<Agent | "auto">("auto");
 
   const socketRef = useRef<WebSocket | null>(null);
   const pendingAckRef = useRef<{ id: string; resolve: (accepted: boolean) => void; onAccepted: () => void } | null>(null);
@@ -618,7 +625,9 @@ export function useChatSocket(initialThreadId: string) {
             ...prev,
             {
               role: "user",
-              text: event.text,
+              clientId: event.client_id,
+              internal: event.internal,
+              text: event.internal ? "하위 작업 결과 취합" : event.text,
               agent,
               at:
                 typeof event.started_at === "number"
@@ -635,6 +644,7 @@ export function useChatSocket(initialThreadId: string) {
           setThreadId(event.text);
           if (event.workspace) setWorkspace(event.workspace);
           if (event.workspace_name) setWorkspaceName(event.workspace_name);
+          if (event.preferred_agent && isAgentName(event.preferred_agent)) setPreferredAgent(event.preferred_agent);
           if (typeof event.server_now === "number") {
             serverOffsetRef.current = Date.now() - event.server_now * 1000;
           }
@@ -1201,6 +1211,7 @@ export function useChatSocket(initialThreadId: string) {
     loadOlder,
     workspace,
     workspaceName,
+    preferredAgent,
     threadId,
     approvals,
     questions,

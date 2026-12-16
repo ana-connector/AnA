@@ -18,7 +18,7 @@ import { browserHref, isLoopback, previewLabel } from "@/lib/preview";
 export const Markdown = memo(function Markdown({ children }: { children: string }) {
   const { open } = useTabs();
   return (
-    <div className="flex flex-col gap-2 text-sm leading-relaxed break-words">
+    <div className="flex min-w-0 flex-col gap-3 text-base leading-[1.7] wrap-anywhere">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
@@ -49,9 +49,9 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
           ol: ({ children }) => (
             <ol className="flex list-decimal flex-col gap-1 pl-5">{children}</ol>
           ),
-          h1: ({ children }) => <h1 className="font-heading text-base font-semibold">{children}</h1>,
-          h2: ({ children }) => <h2 className="font-heading text-sm font-semibold">{children}</h2>,
-          h3: ({ children }) => <h3 className="font-heading text-sm font-semibold">{children}</h3>,
+          h1: ({ children }) => <h1 className="font-heading text-xl leading-snug font-semibold">{children}</h1>,
+          h2: ({ children }) => <h2 className="font-heading text-lg leading-snug font-semibold">{children}</h2>,
+          h3: ({ children }) => <h3 className="font-heading text-lg leading-snug font-semibold">{children}</h3>,
           blockquote: ({ children }) => (
             <blockquote className="border-l-2 border-border pl-3 text-muted-foreground">
               {children}
@@ -62,7 +62,7 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
             const isBlock = Boolean(className?.startsWith("language-"));
             if (isBlock) {
               return (
-                <code className="font-mono text-xs" {...props}>
+                <code className="font-mono text-[13px]" {...props}>
                   {children}
                 </code>
               );
@@ -83,7 +83,7 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
             // cannot read.
             <pre
               tabIndex={0}
-              className="overflow-x-auto rounded-md bg-foreground/10 p-3 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+              className="overflow-x-auto rounded-lg border bg-muted/60 px-4 py-3 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
             >
               {children}
             </pre>

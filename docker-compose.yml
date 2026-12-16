@@ -45,6 +45,8 @@ services:
       # Host port 8100: 8000 is taken by an unrelated container on this
       # machine. The app still listens on 8000 inside the container.
       - "8100:8000"
+      # Registered development services publish their selected preview port.
+      - "8300-8319:8300-8319"
     env_file:
       - .env
     volumes:

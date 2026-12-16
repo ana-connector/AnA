@@ -950,7 +950,8 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     route = decide(state.get("agent"), role=WORKER if configurable.get("worker_branch") else LEAD,
                    usage=usage_snapshot)
     agent = route.agent
-    lead_model = route.model
+    lead_model = (configurable.get("preferred_model") or route.model
+                  if agent == configurable.get("preferred_agent") else route.model)
     lead_effort = route.effort
     if not route.explicit:
         writer(
@@ -1665,6 +1666,8 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 # What the reply was made of besides text, so reopening the
                 # conversation shows the work rather than only the answer.
                 meta={
+                    "client_id": configurable.get("client_id"),
+                    "internal_turn": bool(configurable.get("internal_turn")),
                     "rung": used_rung.label,
                     "model": turn_model,
                     # Present only on a failed turn; see failure_reason above.

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { TurnStatus } from "@/hooks/useChatSocket";
+import { ActivityLattice } from "@/components/workbench-controls";
 import { duration } from "@/lib/format";
 
 /** What each phase is called, for the person waiting. The server sends a key —
@@ -50,23 +51,20 @@ export function TurnStatusLine({
 
   return (
     <div
-      className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground"
+      className="flex min-w-0 items-center gap-2 rounded-lg border bg-card px-3 py-2 text-[13px] text-muted-foreground"
       aria-live="polite"
     >
-      <span className="relative flex size-1.5 shrink-0">
-        <span className="absolute inline-flex size-full rounded-full bg-primary opacity-60 motion-safe:animate-ping" />
-        <span className="relative inline-flex size-1.5 rounded-full bg-primary" />
-      </span>
+      <ActivityLattice />
       {/* A middle dot rather than a subject particle: the subject is a CLI
           name, and no Korean particle is right for both "Claude Code" and
           "codex". */}
-      <span className="truncate">
+      <span className="min-w-0 flex-1 wrap-anywhere">
         {who} · {what}
         {count}
       </span>
       {/* Only once it has been a moment: a counter that appears instantly makes
           a fast turn feel slow. */}
-      {elapsed >= 3 && <span className="shrink-0 tabular-nums">{duration(elapsed * 1000)}</span>}
+      {elapsed >= 3 && <span aria-hidden="true" className="shrink-0 font-mono tabular-nums">{duration(elapsed * 1000)}</span>}
     </div>
   );
 }

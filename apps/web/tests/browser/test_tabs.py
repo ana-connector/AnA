@@ -1,11 +1,6 @@
-"""The tab bar, and the single line that now divides the sidebar from the page.
+"""Workspace-scoped tabs, responsive browser previews, and nested split behavior.
 
-Opening a workspace has two meanings and the bar has to tell them apart: from
-the sidebar it is "also open this", from the start page it is "this tab is
-now that workspace". Neither is visible to a type check, and both are the
-kind of thing that quietly regresses, so they are driven here in a browser.
-
-Needs the stack from `scripts/e2e-stack.sh`, like the checks beside it.
+Needs the disposable stack from scripts/e2e-stack.sh.
 """
 
 import base64
@@ -152,26 +147,30 @@ with sync_playwright() as p:
     check("opening from the start page replaces its tab",
           names(page) == [made[0]["name"]], str(names(page)))
 
-    # --- the sidebar opens another one beside it -------------------------
+    # --- the sidebar switches workspace layouts --------------------------
     sidebar_row(page, made[1]["name"]).click()
     page.wait_for_url(f"{BASE}/{made[1]['id']}", timeout=20000)
     page.wait_for_timeout(1000)
-    check("the sidebar opens a second tab",
-          names(page) == [made[0]["name"], made[1]["name"]], str(names(page)))
+    check("the sidebar opens the second workspace layout",
+          names(page) == [made[1]["name"]], str(names(page)))
     check("and makes it the active one", active(page) == made[1]["name"], str(active(page)))
 
     sidebar_row(page, made[2]["name"]).click()
     page.wait_for_url(f"{BASE}/{made[2]['id']}", timeout=20000)
     page.wait_for_timeout(1000)
-    check("a third keeps the first two",
-          names(page) == [w["name"] for w in made], str(names(page)))
+    check("the third workspace has its own tab strip",
+          names(page) == [made[2]["name"]], str(names(page)))
 
     seen = page.evaluate("() => window.__titles")
     check("a tab is never named 새 대화 on the way to its real name",
           "새 대화" not in seen, str(seen))
+    sidebar_row(page, made[1]["name"]).click()
+    page.wait_for_url(f"{BASE}/{made[1]['id']}")
     emoji_tab = page.locator(f'[data-slot="tab"][data-href="/{made[1]["id"]}"]')
     check("a workspace tab shows its emoji",
           emoji_tab.inner_text().startswith("🛠"), emoji_tab.inner_text().replace("\n", " "))
+    sidebar_row(page, made[2]["name"]).click()
+    page.wait_for_url(f"{BASE}/{made[2]['id']}")
     check("an uploaded icon is shown as an image",
           page.locator(f'[data-slot="tab"][data-href="/{made[2]["id"]}"] img')
               .get_attribute("src") == PNG, "")
@@ -235,56 +234,34 @@ with sync_playwright() as p:
     check("the sidebar marks the workspace whose tab is open",
           len(marked) == 1 and marked[0].startswith(made[2]["name"]), str(marked))
 
-    # Going back to an already open tab moves the mark with it.
-    page.locator(f'[data-slot="tab"][data-href="/{made[0]["id"]}"] a').click()
+    # Switching the current workspace restores its layout and moves the mark.
+    sidebar_row(page, made[0]["name"]).click()
     page.wait_for_url(f"{BASE}/{made[0]['id']}", timeout=20000)
     page.wait_for_timeout(900)
     marked = page.evaluate("""() => [...document.querySelectorAll('[data-slot="sidebar-menu-button"]')]
         .filter(row => row.dataset.active !== undefined && row.dataset.active !== 'false')
         .map(row => row.textContent.trim())""")
-    check("the mark follows the tab you switch to",
+    check("the mark follows the selected workspace",
           len(marked) == 1 and marked[0].startswith(made[0]["name"]), str(marked))
-    check("switching tabs keeps every tab open",
-          names(page) == [w["name"] for w in made], str(names(page)))
 
-    # --- a utility page is a tab too -------------------------------------
-    page.get_by_role("link", name="설정").first.click()
+    # Utility tabs belong to the workspace layout while it is open.
+    page.get_by_role("link", name="설정", exact=True).click()
     page.wait_for_url(f"{BASE}/settings", timeout=20000)
-    page.wait_for_timeout(900)
-    check("a utility page opens as its own tab",
-          names(page) == [w["name"] for w in made] + ["설정"], str(names(page)))
-
-    # --- closing ----------------------------------------------------------
-    page.locator('[data-slot="tab"][data-href="/settings"] [data-slot="tab-close"]').click()
-    page.wait_for_timeout(900)
-    check("closing the active tab leaves the bar",
-          names(page) == [w["name"] for w in made], str(names(page)))
-    check("and moves to its neighbour",
-          active(page) == made[2]["name"] and page.url.endswith(made[2]["id"]),
-          f"{active(page)} {page.url}")
-
-    page.locator(f'[data-slot="tab"][data-href="/{made[1]["id"]}"] [data-slot="tab-close"]').click()
-    page.wait_for_timeout(700)
-    check("closing a tab you are not in leaves you where you are",
-          names(page) == [made[0]["name"], made[2]["name"]]
-          and page.url.endswith(made[2]["id"]), str(names(page)))
-
-    # --- tabs survive a reload -------------------------------------------
+    check("the utility tab is in the workspace", names(page) == [made[0]["name"], "설정"], str(names(page)))
+    sidebar_row(page, made[2]["name"]).click()
+    page.wait_for_url(f"{BASE}/{made[2]['id']}")
+    check("another workspace has its own tabs", names(page) == [made[2]["name"]], str(names(page)))
+    sidebar_row(page, made[0]["name"]).click()
+    # Reenter on the last workspace-owned document, with its utility tab intact.
+    page.wait_for_url(f"{BASE}/{made[0]['id']}")
+    check("returning restores tabs in the original workspace", names(page) == [made[0]["name"], "설정"], str(names(page)))
     page.reload(wait_until="networkidle")
-    page.wait_for_selector('[data-slot="tab"]', timeout=20000)
-    page.wait_for_timeout(900)
-    check("a reload keeps the open tabs",
-          names(page) == [made[0]["name"], made[2]["name"]], str(names(page)))
-    check("and keeps the one you were reading active",
-          active(page) == made[2]["name"], str(active(page)))
-
-    # --- the last tab closed is the start page ---------------------------
-    for item in (made[0], made[2]):
-        page.locator(f'[data-slot="tab"][data-href="/{item["id"]}"] [data-slot="tab-close"]').click()
-        page.wait_for_timeout(800)
-    check("closing the last tab lands on the start page",
-          names(page) == ["시작"] and page.url.rstrip("/") == BASE.rstrip("/"),
-          f"{names(page)} {page.url}")
+    check("a reload keeps workspace tabs", names(page) == [made[0]["name"], "설정"], str(names(page)))
+    page.locator('[data-slot="tab"][data-href="/settings"] [data-slot="tab-close"]').click()
+    check("closing an inactive tab keeps focus", active(page) == made[0]["name"], str(names(page)))
+    page.locator(f'[data-slot="tab"][data-href="/{made[0]["id"]}"] [data-slot="tab-close"]').click()
+    page.wait_for_url(f"{BASE}/")
+    check("closing the last tab lands on the start page", names(page) == ["시작"], str(names(page)))
 
     # --- a page's own controls are not in the tab bar ---------------------
     page.goto(f"{BASE}/settings", wait_until="networkidle")
@@ -321,7 +298,12 @@ with sync_playwright() as p:
         return page.evaluate("""() => {
           const frame = document.querySelector('[data-slot="browser-frame"]');
           const box = frame.getBoundingClientRect();
-          return { w: Math.round(box.width), h: Math.round(box.height) };
+          return {
+            w: frame.clientWidth,
+            h: frame.clientHeight,
+            scaledW: Math.round(box.width),
+            scaledH: Math.round(box.height),
+          };
         }""")
 
     filled = frame_box(page)
@@ -330,7 +312,9 @@ with sync_playwright() as p:
     phone = frame_box(page)
     check("the preview can be looked at at phone size",
           phone["w"] == 390 and phone["h"] == 844, str(phone))
-    check("which is not simply the pane", filled["w"] != phone["w"], f"{filled} -> {phone}")
+    check("the scaled preview fits its pane",
+          phone["scaledH"] <= filled["h"] and phone["scaledW"] <= filled["w"]
+          and phone["scaledW"] < filled["w"], f"{filled} -> {phone}")
 
     page.fill('[data-slot="browser-width"]', "500")
     page.wait_for_timeout(600)
@@ -437,13 +421,13 @@ with sync_playwright() as p:
           len(archived_marked) == 1 and archived_marked[0] in ("false", "unset"),
           str(archived_marked))
 
-    # --- dragging a tab splits the page ----------------------------------
-    page.goto(BASE, wait_until="networkidle")
-    page.wait_for_timeout(1000)
-    for item in (made[1], made[2]):
-        sidebar_row(page, item["name"]).click()
-        page.wait_for_url(f"{BASE}/{item['id']}", timeout=20000)
-        page.wait_for_timeout(1000)
+    # --- dragging tabs from the same workspace splits its view -------------
+    page.goto(f"{BASE}/{made[2]['id']}", wait_until="networkidle")
+    page.goto(f"{BASE}/", wait_until="networkidle")
+    page.get_by_role("link", name="도구 로그", exact=True).click()
+    page.wait_for_url(f"{BASE}/tools")
+    page.locator(f'[data-slot="tab"][data-href="/{made[2]["id"]}"] a').click()
+    page.wait_for_url(f"{BASE}/{made[2]['id']}")
 
     def panes(page):
         return page.evaluate("""() => [...document.querySelectorAll('[data-slot="pane"]')].map(p => ({
@@ -459,7 +443,7 @@ with sync_playwright() as p:
 
     first = page.locator('[data-slot="pane"]').first
     size = first.bounding_box()
-    page.locator(f'[data-slot="tab"][data-href="/{made[1]["id"]}"]').drag_to(
+    page.locator('[data-slot="tab"][data-href="/tools"]').drag_to(
         first, target_position={"x": size["width"] * 0.9, "y": size["height"] * 0.5})
     page.wait_for_timeout(1200)
     side_by_side = panes(page)
@@ -523,8 +507,8 @@ with sync_playwright() as p:
           f"{shown_names} of {open_tabs}")
 
     # Closing the second pane's sole tab collapses back to one pane.
-    page.locator(f'[data-slot="pane"]:has([data-slot="tab"][data-href="/{made[1]["id"]}"]) '
-                 f'[data-slot="tab"][data-href="/{made[1]["id"]}"] [data-slot="tab-close"]').click()
+    page.locator('[data-slot="pane"]:has([data-slot="tab"][data-href="/tools"]) '
+                 '[data-slot="tab"][data-href="/tools"] [data-slot="tab-close"]').click()
     page.wait_for_timeout(1200)
     check("closing another sole tab returns to one pane", len(panes(page)) == 1,
           str(panes(page)))

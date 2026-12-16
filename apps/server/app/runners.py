@@ -21,6 +21,7 @@ holding a CLI subprocess and a gate token forever.
 """
 import asyncio
 import contextlib
+import logging
 import os
 import time
 import uuid
@@ -81,6 +82,7 @@ class TurnRunner:
         before_turn: Optional[Callable[[], Awaitable[None]]] = None,
         container: bool = False,
         container_error: str = "",
+        task_store: Optional[Callable[[str, str, dict], Awaitable[None]]] = None,
     ) -> None:
         self.thread_id = thread_id
         self.workspace_dir = workspace_dir
@@ -93,8 +95,11 @@ class TurnRunner:
         self.before_turn = before_turn
         self.container = container
         self.container_error = container_error
+        self.task_store = task_store
+        self.client_id = ""
+        self.task_states: dict[tuple[str, str], tuple] = {}
 
-        self.queue: "asyncio.Queue[tuple[str, str, bool, str, float]]" = asyncio.Queue()
+        self.queue: "asyncio.Queue[tuple[str, str, bool, str, float, bool]]" = asyncio.Queue()
         self._accepted_ids: set[str] = set()
         self._accepted_order: deque[str] = deque(maxlen=1024)
         self.buffer: list[dict] = []
@@ -125,7 +130,40 @@ class TurnRunner:
             self.current_turn_task is not None and not self.current_turn_task.done()
         ) or not self.queue.empty()
 
+    async def _record_tasks(self, frame: dict) -> None:
+        if self.task_store is None or not self.client_id:
+            return
+        tasks = frame.get("tasks", []) if frame.get("type") == "plan" else []
+        if frame.get("verification"):
+            task = frame["verification"]
+            tasks = [*tasks, {"id": "verification", "title": "전체 검증",
+                              "status": "error" if frame.get("is_error") else "done",
+                              "verification": task}]
+        if frame.get("type") == "subagent" and frame.get("task"):
+            tasks = [frame["task"]]
+        for task in tasks:
+            if not task.get("id"):
+                continue
+            client_id = task.get("turn_client_id") or self.client_id
+            key = (client_id, task["id"])
+            if "status" not in task and key in self.task_states:
+                continue
+            status = (task.get("status") or "queued", task.get("workspace_id"),
+                      task.get("error"), task.get("verification"), task.get("merge"))
+            if self.task_states.get(key) == status:
+                continue
+            try:
+                await self.task_store(self.thread_id, client_id, {**task, "status": status[0]})
+            except Exception:
+                # The live transcript still has to work during a database outage.
+                logging.getLogger(__name__).exception("could not store task state")
+            else:
+                self.task_states[key] = status
+                if len(self.task_states) > 500:
+                    self.task_states.pop(next(iter(self.task_states)))
+
     async def emit(self, frame: dict) -> None:
+        await self._record_tasks(frame)
         """Sends a frame to whoever is watching, and remembers it either way."""
         self.buffer.append(frame)
         if len(self.buffer) > MAX_BUFFERED_FRAMES:
@@ -199,7 +237,7 @@ class TurnRunner:
 
     # --- turns ------------------------------------------------------------
 
-    async def submit(self, prompt: str, agent: str, plan_mode: bool, client_id: str = "") -> bool:
+    async def submit(self, prompt: str, agent: str, plan_mode: bool, client_id: str = "", *, internal: bool = False) -> bool:
         """Queues a turn. Queued rather than run inline, so concurrent messages
         are processed in order instead of interrupting the turn in flight."""
         if client_id in self._accepted_ids:
@@ -216,14 +254,14 @@ class TurnRunner:
         # prompt was sent still shows the time it was sent, not the time it
         # happened to reconnect.
         self._idle_since = None
-        await self.queue.put((prompt, agent, plan_mode, client_id or uuid.uuid4().hex, time.time()))
+        await self.queue.put((prompt, agent, plan_mode, client_id or uuid.uuid4().hex, time.time(), internal))
         await self.broadcast_queue()
         return True
 
     def queue_frame(self) -> dict:
         return {"type": "queue", "items": [
             {"text": prompt, "agent": agent, "client_id": ident, "started_at": started}
-            for prompt, agent, _plan, ident, started in self.queue._queue
+            for prompt, agent, _plan, ident, started, internal in self.queue._queue if not internal
         ]}
 
     async def broadcast_queue(self) -> None:
@@ -319,7 +357,9 @@ class TurnRunner:
     async def _relay(self) -> None:
         try:
             while not self.closed:
-                prompt, agent, plan_mode, ident, started = await self.queue.get()
+                prompt, agent, plan_mode, ident, started, internal = await self.queue.get()
+                self.client_id = ident
+                self.config["configurable"].update(client_id=ident, internal_turn=internal)
                 # Each turn is its own task so a cancel can stop that one turn
                 # without killing the relay.
                 started_event = asyncio.Event()
@@ -333,7 +373,8 @@ class TurnRunner:
                 # So an audit row names the CLI that actually made the call.
                 self.gate_session.current_agent = agent
                 await self.emit({"type": "prompt", "text": prompt, "agent": agent,
-                                 "client_id": ident, "started_at": started})
+                                 "client_id": ident, "started_at": started,
+                                 **({"internal": True} if internal else {})})
                 await self.broadcast_queue()
                 started_event.set()
                 try:

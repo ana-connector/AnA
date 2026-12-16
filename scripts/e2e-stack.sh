@@ -87,6 +87,7 @@ up() {
     ANA_STATE_DIR="$E2E_DIR/state" \
     ANA_WORKSPACE_ROOT="$E2E_DIR/workspaces" \
     ANA_SECRET_KEY="e2e" \
+    ANA_WORKSPACE_TERMINAL_TOKEN="e2e-terminal" \
     ANA_DISABLED_AGENTS="codex,kimi,tapie,cursor,opencode" \
     CLAUDE_AUTH_MODE="pro" \
     "$PYTHON" -u -m uvicorn apps.server.app.main:app \

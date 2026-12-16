@@ -122,11 +122,12 @@ from apps.server.app.runners import (
     TurnRunner,
     background_turns_enabled,
 )
-from packages.orchestrator.workspaces import WorkspacePathError, ensure_workspace
+from packages.orchestrator.workspaces import WorkspacePathError, ensure_workspace, get_workspace
 from packages.observability.metrics import active_sessions
 from packages.orchestrator.handoff import AGENTS
 from packages.orchestrator.routing import AUTO
 from apps.server.app.delegation import DelegationManager, run_routed_task
+from apps.server.app.workspace_dev_store import persist_task
 from packages.orchestrator.settings import (
     apply_workspace_prompt,
     commit_co_author_trailer,
@@ -688,6 +689,8 @@ class ConversationSetup:
     container_spec: object = None
     container_error: str = ""
     worker_branch: bool = False
+    preferred_agent: str = "auto"
+    preferred_model: str = ""
 
 
 async def prepare_conversation(app, requested_id: str) -> ConversationSetup:
@@ -713,19 +716,25 @@ async def prepare_conversation(app, requested_id: str) -> ConversationSetup:
     container_spec = None
     container_error = ""
     worker_branch = False
+    preferred_agent = "auto"
+    preferred_model = ""
     try:
         workspace = await ensure_workspace(app.state.pool, requested_id)
         thread_id = workspace.id
         workspace_dir = workspace.path
         workspace_name = workspace.name
+        preferred_agent = workspace.preferred_agent
+        preferred_model = workspace.preferred_model
+        checkout = (await get_workspace(app.state.pool, workspace.conversation_of)
+                    if workspace.conversation_of else workspace) or workspace
         worker_branch = workspace.parent_id is not None
 
-        if workspace.container_enabled and containers_enabled():
+        if checkout.container_enabled and containers_enabled():
             spec = ContainerSpec(
-                workspace_id=workspace.id,
-                workspace_path=workspace.path,
-                image=workspace.container_image or CONTAINER_IMAGE_DEFAULT,
-                ports=parse_ports(list(workspace.container_ports)),
+                workspace_id=checkout.id,
+                workspace_path=checkout.path,
+                image=checkout.container_image or CONTAINER_IMAGE_DEFAULT,
+                ports=parse_ports(list(checkout.container_ports)),
                 network=CONTAINER_NETWORK,
                 gate_url=CONTAINER_GATE_URL,
                 state_volume=CONTAINER_STATE_VOLUME,
@@ -777,6 +786,8 @@ async def prepare_conversation(app, requested_id: str) -> ConversationSetup:
         container_spec=container_spec,
         container_error=container_error,
         worker_branch=worker_branch,
+        preferred_agent=preferred_agent,
+        preferred_model=preferred_model,
     )
 
 
@@ -805,6 +816,8 @@ async def ensure_runner(app, requested_id: str) -> TurnRunner:
         container_spec=setup.container_spec,
         container_error=setup.container_error,
         worker_branch=setup.worker_branch,
+        preferred_agent=setup.preferred_agent,
+        preferred_model=setup.preferred_model,
     )
     registry.put(runner)
     return runner
@@ -874,6 +887,7 @@ async def chat_ws(websocket: WebSocket) -> None:
             "workspace": workspace_dir,
             "workspace_id": thread_id,
             "workspace_name": workspace_name,
+            "preferred_agent": setup.preferred_agent,
             # So the UI can say the turn is running inside the workspace's
             # container — or why it is not.
             "container": bool(container_prefix),
@@ -903,6 +917,8 @@ async def chat_ws(websocket: WebSocket) -> None:
                 container_spec=container_spec,
                 container_error=container_error,
                 worker_branch=worker_branch,
+                preferred_agent=setup.preferred_agent,
+                preferred_model=setup.preferred_model,
             )
         except Exception as exc:  # noqa: BLE001 - build_adapter() raises on a
             # real misconfiguration (no API key in "api" mode). Say so and
@@ -1072,6 +1088,8 @@ async def _build_runner(
     container_spec,
     container_error: str,
     worker_branch: bool = False,
+    preferred_agent: str = "auto",
+    preferred_model: str = "",
 ) -> TurnRunner:
     """Everything one conversation needs, built once and reused by every
     connection that opens it.
@@ -1410,20 +1428,36 @@ async def _build_runner(
 
     delegations = DelegationManager(gate_session.active_delegations)
 
+    grouped_reports: set[int] = set()
+
     async def report_delegation(task_id: str, result: dict) -> None:
-        status = result.get("status") or "error"
-        report = (f"[ANA] 하위 작업 {task_id} 완료.\n{result.get('output') or ''}"
-                  if status == "done" else
-                  f"[ANA] 하위 작업 {task_id} 실패: {result.get('error') or '알 수 없는 오류'}\n{result.get('output') or ''}")
+        if result.get("workspace_path"):
+            (Path(result["workspace_path"]) / ".ana" / "delegation-running.json").unlink(missing_ok=True)
+        generation = next((key[0] for key, value in delegations.by_request.items() if value == task_id), None)
+        if generation is None or generation in grouped_reports:
+            return
+        grouped_reports.add(generation)
+        if len(grouped_reports) > 100:
+            grouped_reports.discard(min(grouped_reports))
         runner = app.state.runners.get(thread_id)
+        if runner is not None and runner.current_turn_task is not None:
+            await asyncio.gather(asyncio.shield(runner.current_turn_task), return_exceptions=True)
+        members = [delegations.by_id[value] for key, value in delegations.by_request.items()
+                   if key[0] == generation]
+        results = await asyncio.gather(*(asyncio.shield(member) for member in members), return_exceptions=True)
+        summaries = []
+        for item in results:
+            if isinstance(item, BaseException):
+                summaries.append(f"실패: {item}")
+            else:
+                summaries.append(
+                    f"{item.get('status', 'error')}: {item.get('error') or ''}\n{item.get('output') or ''}"
+                )
+        report = "[ANA] 하위 작업 결과를 한 번에 검토해 사용자에게 요약하세요.\n\n" + "\n\n".join(summaries)
         if runner is not None and not runner.closed:
-            await runner.submit(report, "auto", False)
-            if result.get("workspace_path"):
-                (Path(result["workspace_path"]) / ".ana" /
-                 "delegation-running.json").unlink(missing_ok=True)
+            await runner.submit(report, "auto", False, internal=True)
         else:
-            await gate_session.send({"type": "error" if status != "done" else "result",
-                                     "text": report, "is_error": status != "done"})
+            await gate_session.send({"type": "result", "text": report, "is_error": False})
 
     delegations.on_complete = report_delegation
 
@@ -1460,10 +1494,13 @@ async def _build_runner(
             return {"status": "failed", "detail": "브랜치 대화가 아직 진행 중입니다."}
         outcome = await finish_delegated_branch(app.state.pool, branch.id, title)
         return {"status": outcome.status, "detail": outcome.detail,
-                "paths": list(outcome.paths)}
+                "paths": list(outcome.paths), "commit": outcome.commit}
 
     async def delegate_worker(title: str, prompt: str, task_id: str = "",
                               name: str = "", branch_name: str = "") -> dict:
+        current_runner = app.state.runners.get(thread_id)
+        origin_client_id = current_runner.client_id if current_runner else ""
+
         async def spawn() -> dict:
             return await run_routed_task(
                 title, prompt, worker_factory=worker_factory,
@@ -1475,7 +1512,7 @@ async def _build_runner(
                 activity=gate_session.activity,
                 # Names the worker's branch and worktree, so two browser tabs on the
                 # same workspace cannot pick the same one.
-                thread_id=thread_id,
+                thread_id=thread_id, origin_client_id=origin_client_id,
                 create_task_branch=create_task_branch,
                 save_branch_turn=save_branch_turn,
                 finish_task_branch=finish_task_branch,
@@ -1494,6 +1531,8 @@ async def _build_runner(
         "configurable": {
             "thread_id": thread_id,
             "worker_branch": worker_branch,
+            "preferred_agent": preferred_agent,
+            "preferred_model": preferred_model,
             "initial_worker": initial_worker,
             "adapters": adapters,
             "adapter_factory": adapter_factory,
@@ -1566,6 +1605,7 @@ async def _build_runner(
         before_turn=refresh_credentials,
         container=bool(container_prefix),
         container_error=container_error,
+        task_store=lambda thread, client, task: persist_task(app.state.pool, thread, client, task),
     )
 
 

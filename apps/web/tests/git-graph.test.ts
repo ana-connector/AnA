@@ -17,7 +17,9 @@ test("lanes follow parent IDs through an octopus merge and crossing histories", 
   ]);
   assert.equal(rows[0].connections.length, 4);
   assert.deepEqual(rows[0].connections, [0, 1, 2, 3]);
-  assert.deepEqual(rows[4].after, ["base"]);
+  assert.deepEqual(rows[4].after.map((lane) => lane.id), ["base"]);
+  assert.equal(rows[0].after[0].color, rows[4].color);
+  assert.equal(rows[4].after[0].color, rows[5].color);
   assert.equal(rows[5].commit.id, "base");
 });
 

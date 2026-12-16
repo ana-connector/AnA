@@ -7,8 +7,9 @@ export function agentHref(workspaceId: string, taskId: string, turnId?: number, 
 }
 
 export function workspaceFromHref(href: string): string | null {
-  const parts = href.split("/").filter(Boolean);
-  if (parts[0] === "files" || parts[0] === "agents") {
+  const [pathname] = href.split(/[?#]/, 1);
+  const parts = pathname.split("/").filter(Boolean);
+  if (["files", "agents", "workspaces", "development", "preview"].includes(parts[0])) {
     if (!parts[1]) return null;
     try { return decodeURIComponent(parts[1]); } catch { return null; }
   }

@@ -65,7 +65,11 @@ function Pane({
       data-pane={node.id}
       data-focused={focused}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col"
-      onMouseDown={() => focusPane(node.id)}
+      onMouseDown={(event) => {
+        // Tab buttons handle their own navigation. Focusing first can push
+        // the URL of a tab that its close button is about to remove.
+        if (!(event.target as Element).closest('[data-slot="tab"]')) focusPane(node.id);
+      }}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes(TAB_DRAG_TYPE)) return;
         event.preventDefault();
@@ -95,35 +99,21 @@ function Pane({
           disagree with it. */}
       <TabStrip pane={node} leading={leading} actions={actions} />
 
-      {/* When the window is split, every pane is an iframe — including the
-          focused one. Swapping the live router tree between panes remounted
-          both sides on every cross-pane click. Frames stay mounted; only
-          which one is visible changes. A single pane still uses the live
-          router document (no iframe tax for the common case). */}
       <div className="relative flex min-h-0 min-w-0 flex-1">
-        {node.tabs.map((href) => {
-          const showFrame = split
-            ? href === node.active
-            : !focused && href === node.active;
-          return (
-            <iframe
-              key={href}
-              src={paneSrc(href)}
-              title={href}
-              data-slot="pane-frame"
-              onFocus={() => focusPane(node.id)}
-              className={cn(
-                "min-h-0 w-full flex-1 border-0 bg-background",
-                !showFrame && "hidden"
-              )}
-            />
-          );
-        })}
-        {focused && !split ? (
+        {split && node.active ? (
+          <iframe
+            key={node.active}
+            src={paneSrc(node.active)}
+            title={node.active}
+            data-slot="pane-frame"
+            onFocus={() => focusPane(node.id)}
+            className="min-h-0 w-full flex-1 border-0 bg-background"
+          />
+        ) : (
           <div className="absolute inset-0 flex min-h-0 min-w-0 flex-col overflow-hidden">
             {children}
           </div>
-        ) : null}
+        )}
         <div
           data-slot="pane-drop-cover"
           className="absolute inset-0 z-10 hidden [body[data-dragging-tab]_&]:block"

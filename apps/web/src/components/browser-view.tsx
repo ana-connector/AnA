@@ -92,12 +92,14 @@ const subscribeToOrigin = () => () => {};
 export function BrowserView({
   target,
   onDocumentTitle,
+  onNavigate,
 }: {
   target: string;
   /** Called with the framed page's `<title>` when readable (same-origin
    *  frame, or a CORS-allowed fetch to the target). Otherwise the tab keeps
    *  the host:port label — ANA is not a proxy. */
   onDocumentTitle?: (title: string) => void;
+  onNavigate?: (url: string) => void;
 }) {
   const { openHere } = useTabs();
   const [draft, setDraft] = useState(target);
@@ -198,7 +200,8 @@ export function BrowserView({
     // Typing an address moves this tab, the way an address bar does; it does
     // not leave the old page open in a tab of its own. Title starts as the
     // host label until the frame's `<title>` loads (when readable).
-    openHere(browserHref(next.href), { title: previewLabel(next.href) });
+    if (onNavigate) onNavigate(next.href);
+    else openHere(browserHref(next.href), { title: previewLabel(next.href) });
   };
 
   return (

@@ -6,14 +6,14 @@ import {
   createSchedule,
   deleteSchedule,
   fetchSchedules,
-  fetchWorkspaces,
   patchSchedule,
   runScheduleNow,
   type ScheduleRow,
-  type WorkspaceSummary,
 } from "@/lib/api";
 import { timeAgo, timeExact } from "@/lib/format";
 import { notify } from "@/lib/notify";
+import { useWorkspaces } from "@/hooks/use-workspaces";
+import { useTabs } from "@/components/tabs";
 import { PageShell } from "@/components/page-shell";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -56,8 +56,13 @@ const PRESETS = [
  *  is why the list says who made each one. */
 export default function AutomationPage() {
   const [schedules, setSchedules] = useState<ScheduleRow[] | null>(null);
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
-  const [workspaceId, setWorkspaceId] = useState("");
+  const { workspaces: workspaceList } = useWorkspaces();
+  const workspaces = workspaceList ?? [];
+  const { workspaceId: currentWorkspaceId } = useTabs();
+  const [chosenWorkspaceId, setWorkspaceId] = useState<string>();
+  const workspaceId = workspaces.find((item) => item.id === chosenWorkspaceId)?.id
+    ?? workspaces.find((item) => item.id === currentWorkspaceId)?.id
+    ?? workspaces[0]?.id ?? "";
   const [name, setName] = useState("");
   const [cron, setCron] = useState("0 9 * * *");
   const [prompt, setPrompt] = useState("");
@@ -87,23 +92,6 @@ export default function AutomationPage() {
       state.request++;
     };
   }, [refresh]);
-
-  useEffect(() => {
-    let active = true;
-    void fetchWorkspaces()
-      .then((items) => {
-        if (!active) return;
-        setWorkspaces(items);
-        // Whichever conversation was last open: the workspace is nearly always
-        // the one you were just in.
-        const remembered = window.localStorage.getItem("ana_thread_id");
-        setWorkspaceId(
-          items.find((item) => item.id === remembered)?.id ?? items[0]?.id ?? ""
-        );
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();

@@ -109,6 +109,7 @@ async def run_routed_task(
     secrets: list | None = None,
     activity: Optional[ActivityTracker] = None,
     thread_id: str = "",
+    origin_client_id: str = "",
     create_task_branch: Optional[Callable[[str], Awaitable[object]]] = None,
     save_branch_turn: Optional[Callable[[object, str, str, dict], Awaitable[None]]] = None,
     finish_task_branch: Optional[Callable[[object, str, dict], Awaitable[dict]]] = None,
@@ -138,7 +139,7 @@ async def run_routed_task(
     task = {"id": f"native:{agent_id}", "title": title, "agent": selected.agent,
             "model": selected.model, "status": "running", "output": "",
             "prompt": mask_secrets(original_prompt, secrets or []),
-            "tools": [], "blocks": []}
+            "tools": [], "blocks": [], "turn_client_id": origin_client_id}
     native_agents[agent_id] = task
 
     async def announce() -> None:
@@ -204,10 +205,13 @@ async def run_routed_task(
                 result["error"] = f"작업 병합 실패: {finish.get('detail') or finish['status']}"
                 task.update(status="error", error=result["error"])
         notice = f"[ANA] 작업 브랜치: {branch.branch} (워크스페이스: {branch.id})."
-        if result["status"] != "done" or finish_task_branch is None:
-            notice += " 브랜치를 보존했습니다."
-        else:
+        merge_status = (task.get("merge") or {}).get("status")
+        if merge_status == "empty":
+            notice += " 변경 사항이 없습니다."
+        elif merge_status == "merged":
             notice += " 원래 워크스페이스에 병합했습니다."
+        else:
+            notice += " 브랜치를 보존했습니다."
         result["output"] = f"{result.get('output') or ''}\n\n{notice}".strip()
         if task.get("history_error"):
             result["output"] += f"\n브랜치 대화 기록 저장 실패: {task['history_error']}"

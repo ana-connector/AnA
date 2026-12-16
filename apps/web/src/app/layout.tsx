@@ -33,7 +33,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="flex min-h-full flex-col">
         <ThemeProvider>
-          <TooltipProvider>
+          <TooltipProvider delay={360} timeout={400}>
             {/* Above the router's own output: the open tabs and the window
                 chrome outlive any one page, so a tab switch only swaps the
                 focused pane's document rather than remounting the shell. */}

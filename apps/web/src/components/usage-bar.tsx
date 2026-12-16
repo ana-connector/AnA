@@ -270,6 +270,9 @@ export function UsageBar({
               <Icon className={cn("size-3.5 shrink-0", failure && "text-destructive")} aria-hidden="true" mono={!!failure} />
               <span>{AGENT_NAME[agent] ?? agent}</span>
               <span className="tabular-nums">{fiveHour.label} {percent(fiveHour.utilization)}</span>
+              {fiveHour.utilization !== null && <progress className="workbench-meter w-12"
+                value={Math.min(1, Math.max(0, fiveHour.utilization))} max={1}
+                aria-label={`${AGENT_NAME[agent] ?? agent} ${fiveHour.label} 한도 사용량`} />}
               {resetLabel(fiveHour.resets_at) && <span>초기화 {resetLabel(fiveHour.resets_at)}</span>}
               {longer && <span className="tabular-nums">· {longer.label} {percent(longer.utilization)}{resetLabel(longer.resets_at) ? ` · 초기화 ${resetLabel(longer.resets_at)}` : ""}</span>}
               {spentLabel(fiveHour) && <span>({spentLabel(fiveHour)})</span>}

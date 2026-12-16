@@ -34,6 +34,7 @@ Two decisions worth stating, because neither is obvious:
 import hashlib
 import os
 import shutil
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -94,6 +95,7 @@ class MergeOutcome:
     status: str
     detail: str = ""
     paths: tuple[str, ...] = ()
+    commit: str = ""
 
 
 def slug_for(name: str) -> str:
@@ -158,9 +160,18 @@ async def valid_branch_name(project_path: str, name: str) -> str:
     return ""
 
 
+async def resolve_commit(path: str, ref: str) -> str:
+    code, value = await worktrees.git(
+        "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}", cwd=path
+    )
+    if code != 0 or not re.fullmatch(r"[0-9a-f]{40,64}", value):
+        raise BranchError("커밋 또는 브랜치를 찾을 수 없습니다.")
+    return value
+
+
 async def create(
     project_path: str, slug: str, *, branch_name: Optional[str] = None,
-    allow_dirty: bool = False,
+    allow_dirty: bool = False, start_ref: str = "",
 ) -> BranchCheckout:
     """A new checkout for one feature branch, under the project.
 
@@ -173,12 +184,15 @@ async def create(
         raise BranchError(reason)
 
     base = await worktrees.current_branch(project_path)
+    start = await resolve_commit(project_path, start_ref or "HEAD")
     branch = (branch_name or "").strip() or f"{BRANCH_PREFIX}/{slug}"
     invalid = await valid_branch_name(project_path, branch)
     if invalid:
         raise BranchError(invalid)
     path = Path(project_path) / BRANCHES_DIRNAME / slug
 
+    if not path.resolve().is_relative_to(Path(project_path).resolve()):
+        raise BranchError("워크트리 폴더가 프로젝트 경로를 벗어납니다.")
     if path.exists():
         raise BranchError(f"「{slug}」 체크아웃이 이미 있다: {path}")
     code, _ = await worktrees.git("rev-parse", "--verify", branch, cwd=project_path)
@@ -190,7 +204,7 @@ async def create(
     # -b, not -B: -B resets an existing branch, which would take a live
     # checkout out from under whoever is working in it.
     code, output = await worktrees.git(
-        "worktree", "add", "-b", branch, str(path), "HEAD", cwd=project_path
+        "worktree", "add", "-b", branch, str(path), start, cwd=project_path
     )
     if code != 0:
         raise BranchError(f"워크트리를 만들지 못했다: {output[-500:]}")

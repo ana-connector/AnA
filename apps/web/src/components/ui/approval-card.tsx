@@ -84,7 +84,7 @@ export function ApprovalCard({
     // marks it, and the heading says what it is without relying on colour.
     <div
       className={cn(
-        "flex w-full min-w-0 flex-col gap-3 border-s-2 py-2 ps-4",
+        "workbench-expand flex w-full min-w-0 flex-col gap-3 rounded-lg border border-s-[3px] p-3 sm:p-4",
         severe ? "border-destructive bg-destructive/5" : "border-signal bg-signal-muted"
       )}
     >
@@ -94,7 +94,7 @@ export function ApprovalCard({
         ) : (
           <ShieldQuestionIcon className="size-4 shrink-0 text-signal" />
         )}
-        <span className={cn("text-sm font-medium", severe && "text-destructive")}>
+        <span className={cn("text-sm font-semibold", severe && "text-destructive")}>
           {severe ? "되돌릴 수 없는 작업입니다" : "승인이 필요합니다"}
         </span>
         {categoryLabel ? (
@@ -125,7 +125,7 @@ export function ApprovalCard({
         ) : null}
         {/* Wraps instead of scrolling sideways: a command you have to drag to
             read is a command people approve without reading. */}
-        <pre className="max-h-48 min-w-0 overflow-y-auto px-3 py-2 font-mono text-xs whitespace-pre-wrap break-all text-foreground">
+        <pre className="max-h-48 min-w-0 overflow-y-auto px-3 py-2 font-mono text-[13px] whitespace-pre-wrap wrap-anywhere text-foreground">
           {command}
         </pre>
       </div>
@@ -147,9 +147,10 @@ export function ApprovalCard({
 
       {/* The safe answer is the wide one and sits where the eye lands first;
           the one that cannot be undone needs a deliberate move to the right. */}
-      <div className="flex flex-col gap-2 pe-2 sm:flex-row sm:justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
         <Button
           size="sm"
+          className="workbench-touch"
           variant="outline"
           disabled={!connected || submitted}
           onClick={() => submit("deny")}
@@ -159,6 +160,7 @@ export function ApprovalCard({
         </Button>
         <Button
           size="sm"
+          className="workbench-touch"
           variant={severe ? "destructive" : "default"}
           disabled={!connected || submitted}
           onClick={() => submit("allow")}

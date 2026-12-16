@@ -6,6 +6,7 @@ both, so "create a branch" means one checkout and one row, and a half-done
 create leaves neither.
 """
 import contextlib
+from dataclasses import replace
 from typing import Optional
 
 from psycopg_pool import AsyncConnectionPool
@@ -46,6 +47,8 @@ async def create_branch(
     icon: str = "",
     allow_nested: bool = False,
     allow_dirty: bool = False,
+    start_ref: str = "",
+    compare_ref: str | None = None,
 ) -> Workspace:
     """A feature branch of `project_id`: a checkout, and the row that gives it
     a conversation.
@@ -62,12 +65,16 @@ async def create_branch(
             "대화이거나 워크스페이스 등록에 실패했을 수 있습니다. "
             "사이드바에서 존재하는 워크스페이스를 다시 열어 주세요."
         )
+    if project.conversation_of:
+        project = await get_workspace(pool, project.conversation_of)
+        if project is None:
+            raise NoSuchBranch("작업 공간이 없습니다.")
     if project.parent_id is not None and not allow_nested:
         raise BranchError("브랜치 아래에는 브랜치를 만들 수 없다. 한 단계까지다.")
 
     slug, checkout = await _create_checkout(
         project.path, branches.slug_for(name), branch_name=(branch or "").strip() or None,
-        allow_dirty=allow_dirty,
+        allow_dirty=allow_dirty or bool(start_ref), start_ref=start_ref,
     )
     try:
         branch = await create_workspace(
@@ -78,6 +85,7 @@ async def create_branch(
             branch=checkout.branch,
             base_branch=checkout.base_branch,
             # Scoped to the project, so "auth" under two projects is two rows.
+            compare_ref=start_ref if compare_ref is None else compare_ref,
             workspace_id=f"{project.id}{BRANCH_ID_SEPARATOR}{slug}",
         )
     except Exception:
@@ -100,6 +108,7 @@ async def create_branch(
 async def _create_checkout(
     project_path: str, slug: str, *, branch_name: Optional[str] = None,
     allow_dirty: bool = False,
+    start_ref: str = "",
 ) -> tuple[str, BranchCheckout]:
     """The checkout, and the slug it ended up with.
 
@@ -111,14 +120,16 @@ async def _create_checkout(
     A git branch name the caller *chose* is never de-duplicated: silently
     creating `feat/abc-2` for someone who asked for `feat/abc` is worse than
     telling them the name is taken."""
+    if start_ref:
+        await branches.resolve_commit(project_path, start_ref)
     if branch_name:
         return slug, await branches.create(
-            project_path, slug, branch_name=branch_name, allow_dirty=allow_dirty
+            project_path, slug, branch_name=branch_name, allow_dirty=allow_dirty, start_ref=start_ref
         )
     for suffix in range(1, 100):
         candidate = slug if suffix == 1 else f"{slug}-{suffix}"
         try:
-            return candidate, await branches.create(project_path, candidate, allow_dirty=allow_dirty)
+            return candidate, await branches.create(project_path, candidate, allow_dirty=allow_dirty, start_ref=start_ref)
         except BranchError:
             # A collision is the only reason to try the next name. Anything
             # else — not a repository, no commits — fails the same way for
@@ -173,7 +184,15 @@ async def finish_delegated_branch(
                                            f"ANA delegate: {title}")
         if not committed:
             return MergeOutcome(status="failed", detail="작업 변경을 커밋하지 못했습니다.")
-    outcome = await branches.merge_into_project(checkout, f"ANA delegate: {title}")
+    _, head = await worktrees.git("rev-parse", "HEAD", cwd=checkout.path)
+    ahead, _ = await worktrees.git(
+        "merge-base", "--is-ancestor", head, "HEAD", cwd=project.path
+    )
+    if not status.strip() and ahead == 0:
+        outcome = MergeOutcome(status="empty", detail="변경 사항이 없습니다.")
+    else:
+        outcome = await branches.merge_into_project(checkout, f"ANA delegate: {title}")
+        outcome = replace(outcome, commit=head)
     if outcome.status not in ("merged", "empty"):
         return outcome
     async with worktrees.merge_lock_for(checkout.path):
@@ -209,7 +228,12 @@ async def delete_branch(
     unmerged commits, unless forced: that branch is the only copy of that
     work."""
     branch, project = await _branch_and_project(pool, branch_id)
-    await branches.remove(checkout_for(project, branch), force=force)
+    if branch.checkout_ownership == "branch":
+        await branches.remove(checkout_for(project, branch), force=force)
+    elif branch.checkout_ownership == "worktree":
+        code, output = await worktrees.git("worktree", "remove", branch.path, cwd=project.path)
+        if code:
+            raise BranchError(output[-500:] or "워크트리를 분리하지 못했습니다.")
     await forget_workspace(pool, branch_id, purge=purge)
 
 

@@ -95,3 +95,7 @@ export function previewLabel(value: string): string {
   if (!url) return "브라우저";
   return url.port ? `${url.hostname}:${url.port}` : url.hostname;
 }
+
+export function previewHref(workspaceId: string, value: string): string {
+  return `/preview/${encodeURIComponent(workspaceId)}/${encodeURIComponent(forViewer(value))}`;
+}

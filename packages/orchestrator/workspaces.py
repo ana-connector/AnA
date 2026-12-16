@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -59,6 +60,33 @@ ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS branch TEXT NOT NULL DEFAULT '';
 -- targets whatever HEAD is on, and a user who moved the project checkout to
 -- another branch should get a refusal, not a merge into the wrong place.
 ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT '';
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS compare_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS checkout_ownership TEXT NOT NULL DEFAULT 'branch';
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS conversation_of TEXT REFERENCES workspaces(id) ON DELETE CASCADE;
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS preferred_agent TEXT NOT NULL DEFAULT 'auto';
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS preferred_model TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS workspaces_conversation_of_idx ON workspaces(conversation_of);
+CREATE TABLE IF NOT EXISTS workspace_development (
+    workspace_id TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+    settings JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE TABLE IF NOT EXISTS workspace_activity (
+    id BIGSERIAL PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    data JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS workspace_activity_recent_idx ON workspace_activity(workspace_id, id DESC);
+CREATE TABLE IF NOT EXISTS workspace_task_state (
+    thread_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    state JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (thread_id, client_id, task_id)
+);
+
 """
 
 # A 64px PNG is a few kB; an SVG with a font in it is not. The limit is on the
@@ -96,7 +124,7 @@ SELF_WORKSPACE_NAME = "ANA (자기 자신)"
 # pages of their own, so a workspace with one of these ids would be unreachable.
 RESERVED_WORKSPACE_IDS = {
     SELF_WORKSPACE_ID, "start", "settings", "tools", "secrets",
-    "automation", "workspaces", "browser", "icon.svg",
+    "automation", "workspaces", "browser", "development", "preview", "icon.svg",
 }
 
 
@@ -153,6 +181,11 @@ class Workspace:
     parent_id: Optional[str] = None
     branch: str = ""
     base_branch: str = ""
+    compare_ref: str = ""
+    checkout_ownership: str = "branch"
+    conversation_of: Optional[str] = None
+    preferred_agent: str = "auto"
+    preferred_model: str = ""
 
     def as_dict(self) -> dict:
         return {
@@ -168,6 +201,11 @@ class Workspace:
             "parent_id": self.parent_id,
             "branch": self.branch,
             "base_branch": self.base_branch,
+            "compare_ref": self.compare_ref,
+            "checkout_ownership": self.checkout_ownership,
+            "conversation_of": self.conversation_of,
+            "preferred_agent": self.preferred_agent,
+            "preferred_model": self.preferred_model,
         }
 
 
@@ -223,6 +261,8 @@ async def create_workspace(
     branch: str = "",
     base_branch: str = "",
     workspace_id: Optional[str] = None,
+    compare_ref: str = "",
+    checkout_ownership: str = "branch",
 ) -> Workspace:
     """Registers a workspace. `path` defaults to a folder named after it under
     ANA_WORKSPACE_ROOT; an explicit path is used as given, so an existing
@@ -264,10 +304,12 @@ async def create_workspace(
     async with pool.connection() as conn:
         await conn.execute(
             """
-            INSERT INTO workspaces (id, name, path, parent_id, branch, base_branch)
-            VALUES (%s, %s, %s, %s, %s, %s)
+            INSERT INTO workspaces
+                (id, name, path, parent_id, branch, base_branch, compare_ref, checkout_ownership)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (workspace_id, name.strip() or workspace_id, resolved, parent_id, branch, base_branch),
+            (workspace_id, name.strip() or workspace_id, resolved, parent_id, branch, base_branch,
+             compare_ref, checkout_ownership),
         )
     return Workspace(
         id=workspace_id,
@@ -276,6 +318,8 @@ async def create_workspace(
         parent_id=parent_id,
         branch=branch,
         base_branch=base_branch,
+        compare_ref=compare_ref,
+        checkout_ownership=checkout_ownership,
     )
 
 
@@ -335,6 +379,11 @@ def _row_to_workspace(row) -> Workspace:
         parent_id=row[9],
         branch=row[10] or "",
         base_branch=row[11] or "",
+        compare_ref=row[12],
+        checkout_ownership=row[13],
+        conversation_of=row[14],
+        preferred_agent=row[15],
+        preferred_model=row[16],
     )
 
 
@@ -343,13 +392,32 @@ async def get_workspace(pool: AsyncConnectionPool, workspace_id: str) -> Optiona
         cur = await conn.execute(
             """
             SELECT id, name, path, container_enabled, container_image, container_ports,
-                   system_prompt, archived, icon, parent_id, branch, base_branch
+                   system_prompt, archived, icon, parent_id, branch, base_branch,
+                   compare_ref, checkout_ownership, conversation_of, preferred_agent, preferred_model
             FROM workspaces WHERE id = %s
             """,
             (workspace_id,),
         )
         row = await cur.fetchone()
     return _row_to_workspace(row) if row else None
+
+
+async def create_conversation(
+    pool: AsyncConnectionPool, owner: Workspace, name: str, agent: str, model: str = "",
+) -> Workspace:
+    ident = f"chat-{uuid.uuid4().hex}"
+    async with pool.connection() as conn:
+        await conn.execute(
+            """
+            INSERT INTO workspaces (id, name, path, conversation_of, preferred_agent, preferred_model, system_prompt)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (ident, name, owner.path, owner.id, agent, model, owner.system_prompt),
+        )
+    return Workspace(
+        id=ident, name=name, path=owner.path, conversation_of=owner.id,
+        preferred_agent=agent, preferred_model=model, system_prompt=owner.system_prompt,
+    )
 
 
 async def list_branches(pool: AsyncConnectionPool, parent_id: str) -> list[Workspace]:
@@ -361,7 +429,8 @@ async def list_branches(pool: AsyncConnectionPool, parent_id: str) -> list[Works
         cur = await conn.execute(
             """
             SELECT id, name, path, container_enabled, container_image, container_ports,
-                   system_prompt, archived, icon, parent_id, branch, base_branch
+                   system_prompt, archived, icon, parent_id, branch, base_branch,
+                   compare_ref, checkout_ownership, conversation_of, preferred_agent, preferred_model
             FROM workspaces WHERE parent_id = %s ORDER BY lower(name), id
             """,
             (parent_id,),
@@ -442,7 +511,10 @@ async def ensure_workspace(pool: AsyncConnectionPool, workspace_id: str) -> Work
         await touch_workspace(pool, workspace_id)
         return existing
 
-    # One id is never adopted: a branch's. A branch id is `<project>--<slug>`,
+    if re.fullmatch(r"chat-[0-9a-f]{32}", workspace_id):
+        raise WorkspacePathError("삭제됐거나 존재하지 않는 독립 대화입니다.")
+
+    # A branch id is never adopted. A branch id is `<project>--<slug>`,
     # and a browser tab left open on a branch that has since been deleted
     # reconnects to that id — which used to bring the branch back as a
     # *top-level project*, with no parent, no git branch and a brand-new
@@ -554,7 +626,9 @@ async def forget_workspace(
     conversation that caused it."""
     async with pool.connection() as conn:
         if purge:
-            await conn.execute("DELETE FROM turns WHERE thread_id = %s", (workspace_id,))
+            children = await conn.execute("SELECT id FROM workspaces WHERE conversation_of = %s", (workspace_id,))
+            thread_ids = [workspace_id, *(row[0] for row in await children.fetchall())]
+            await conn.execute("DELETE FROM turns WHERE thread_id = ANY(%s)", (thread_ids,))
             # LangGraph's own tables. Named explicitly rather than cascaded:
             # they belong to the checkpointer, and a missing one (an older
             # schema) must not fail the delete. `checkpoint_migrations` is not
@@ -568,7 +642,7 @@ async def forget_workspace(
                     # not have cannot discard the deletes that already ran.
                     async with conn.transaction():
                         await conn.execute(
-                            f"DELETE FROM {table} WHERE thread_id = %s", (workspace_id,)
+                            f"DELETE FROM {table} WHERE thread_id = ANY(%s)", (thread_ids,)
                         )
                 except Exception:  # noqa: BLE001 - table may not exist here
                     pass
@@ -601,7 +675,8 @@ async def list_workspaces(pool: AsyncConnectionPool, *, limit: int = 500) -> lis
                    COALESCE(SUM(
                        CASE WHEN t.meta->>'tokens' ~ '^[0-9]+$'
                             THEN (t.meta->>'tokens')::bigint ELSE 0 END
-                   ), 0) AS total_tokens
+                   ), 0) AS total_tokens,
+                   w.conversation_of, w.preferred_agent, w.preferred_model
             FROM workspaces w
             LEFT JOIN turns t ON t.thread_id = w.id
             GROUP BY w.id, w.name, w.path, w.last_used_at,
@@ -633,6 +708,9 @@ async def list_workspaces(pool: AsyncConnectionPool, *, limit: int = 500) -> lis
             "last_turn_at": r[14].isoformat() if r[14] else None,
             "last_agent": r[15],
             "total_tokens": int(r[16] or 0),
+            "conversation_of": r[17],
+            "preferred_agent": r[18],
+            "preferred_model": r[19],
         }
         for r in rows
     ]

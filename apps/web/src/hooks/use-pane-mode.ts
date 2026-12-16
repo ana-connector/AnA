@@ -12,7 +12,8 @@ import { useSyncExternalStore } from "react";
  *  dynamic, and the shell is on all of them. The server's answer is "not a
  *  pane", which is what a page opened normally is. */
 const noSubscribe = () => () => {};
-const readPaneMode = () => new URLSearchParams(window.location.search).get("pane") === "1";
+const readPaneMode = () => new URLSearchParams(window.location.search).get("pane") === "1"
+  || window.frameElement?.getAttribute("data-slot") === "pane-frame";
 const notAPane = () => false;
 
 export function usePaneMode(): boolean {

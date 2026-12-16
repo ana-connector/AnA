@@ -6,11 +6,11 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { workspaceFromHref } from "@/lib/workspace-routes";
 import { usePaneMode } from "@/hooks/use-pane-mode";
 import { BROWSER_ROUTE, previewLabel, previewTarget } from "@/lib/preview";
 import {
@@ -44,7 +44,7 @@ export type Tab = {
 
 /** What a caller knows about the page it is opening. Everything is optional:
  *  a tab names itself from its address until something better arrives. */
-export type TabInfo = { title?: string; icon?: string; detail?: string };
+export type TabInfo = { title?: string; icon?: string; detail?: string; scopeId?: string };
 
 const START_HREF = "/";
 const START: Tab = { href: START_HREF, title: "시작" };
@@ -53,7 +53,9 @@ const START: Tab = { href: START_HREF, title: "시작" };
  *  outer window. Split panes are iframe-only, so the page cannot call
  *  `setTitle` on the shell's store directly. */
 export const TAB_TITLE_MESSAGE = "ana:set-tab-title";
-export const TAB_OPEN_AGENT_MESSAGE = "ana:open-agent-tab";
+const TAB_OPEN_AGENT_MESSAGE = "ana:open-agent-tab";
+const TAB_REPLACE_MESSAGE = "ana:replace-pane-tab";
+const TAB_OPEN_MESSAGE = "ana:open-pane-tab";
 const STORAGE_KEY = "ana_tabs";
 
 /** Pages that belong to the installation rather than to a workspace. A tab
@@ -72,6 +74,10 @@ const UNTABBED = ["/ui-harness"];
 
 function titleFor(href: string): string {
   if (STATIC_TITLES[href]) return STATIC_TITLES[href];
+  if (href.startsWith("/development/")) {
+    const panels: Record<string, string> = { changes: "변경 검토", run: "실행", terminal: "터미널", links: "GitHub", activity: "작업 기록" };
+    return panels[href.split("/").at(-1) ?? ""] ?? "작업 공간 도구";
+  }
   // A browser tab carries its address in its path, so a tab restored from
   // storage or opened from a bookmark can name itself without asking.
   if (href === BROWSER_ROUTE) return "브라우저";
@@ -109,6 +115,49 @@ let layout: PaneNode = SERVER_LAYOUT;
  *  page, and the sidebar acts on that pane rather than on the others. */
 let focused: string = SERVER_LAYOUT.id;
 let restored = false;
+let reopenedFromDisk = false;
+let lastWorkspaceId: string | null = null;
+let workspaceTitles = new Map<string, TabInfo>();
+let owners = new Map<string, string>();
+let scope: string | null = null;
+type TabLayout = { tabs: Tab[]; layout: PaneNode; focused: string; lastHref?: string; conversation?: string };
+const workspaceLayouts = new Map<string, TabLayout>();
+const GLOBAL = "_installation";
+
+function scopeFor(href: string) {
+  const id = workspaceFromHref(href);
+  return id ? owners.get(id) ?? id : null;
+}
+
+function rememberLayout() {
+  const key = scope ?? GLOBAL;
+  const active = findLeaf(layout, focused)?.active;
+  const previous = workspaceLayouts.get(key);
+  const lastHref = active && scopeFor(active) === scope ? active : previous?.lastHref;
+  const conversation = active && /^\/[^/]+$/.test(active) && scopeFor(active) === scope
+    ? workspaceFromHref(active) ?? previous?.conversation : previous?.conversation;
+  workspaceLayouts.delete(key);
+  workspaceLayouts.set(key, { tabs, layout, focused, lastHref, conversation });
+  while (workspaceLayouts.size > 40) workspaceLayouts.delete(workspaceLayouts.keys().next().value!);
+}
+
+function applyScope(next: string | null, fallback: string, info?: TabInfo) {
+  if (scope === next) return;
+  rememberLayout();
+  scope = next;
+  const saved = workspaceLayouts.get(next ?? GLOBAL);
+  if (saved) {
+    tabs = saved.tabs;
+    layout = saved.layout;
+    focused = saved.focused;
+    adoptIds(layout);
+  } else {
+    const entry = { href: fallback, title: info?.title ?? titleFor(fallback), icon: info?.icon, detail: info?.detail };
+    tabs = [entry];
+    layout = leaf(fallback);
+    focused = layout.id;
+  }
+}
 const listeners = new Set<() => void>();
 
 function announce() {
@@ -125,7 +174,8 @@ let inPane = false;
 function isPane(): boolean {
   if (!paneChecked && typeof window !== "undefined") {
     paneChecked = true;
-    inPane = new URLSearchParams(window.location.search).get("pane") === "1";
+    inPane = new URLSearchParams(window.location.search).get("pane") === "1"
+      || window.frameElement?.getAttribute("data-slot") === "pane-frame";
   }
   return inPane;
 }
@@ -133,7 +183,9 @@ function isPane(): boolean {
 function save() {
   if (isPane()) return;
   try {
-    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ tabs, layout, focused }));
+    const activeView = JSON.stringify({ tabs, layout, focused, lastWorkspaceId, scope, workspaceLayouts: [...workspaceLayouts] });
+    window.sessionStorage.setItem(STORAGE_KEY, activeView);
+    window.localStorage.setItem(STORAGE_KEY, activeView);
   } catch {
     // A browser with storage switched off keeps its tabs for this page only.
   }
@@ -154,11 +206,14 @@ function commit(nextLayout: PaneNode | null, focus?: string) {
       : all.some((pane) => pane.id === focused)
         ? focused
         : all[0].id;
+  const current = findLeaf(layout, focused)?.active;
+  if (current) lastWorkspaceId = workspaceFromHref(current) ?? lastWorkspaceId;
   const open = openHrefs(layout);
   tabs = tabs.filter((tab) => open.has(tab.href));
   for (const href of open) {
     if (!tabs.some((tab) => tab.href === href)) tabs = [...tabs, { href, title: titleFor(href) }];
   }
+  rememberLayout();
   save();
   announce();
 }
@@ -184,7 +239,13 @@ function describe(next: Tab[]) {
 
 function register(href: string, info?: TabInfo) {
   const existing = tabs.find((tab) => tab.href === href);
-  const entry: Tab = { href, title: info?.title || existing?.title || titleFor(href), ...info };
+  const known = workspaceTitles.get(href);
+  const entry: Tab = {
+    href,
+    title: known?.title || info?.title || existing?.title || titleFor(href),
+    icon: known?.icon ?? info?.icon ?? existing?.icon,
+    detail: known?.detail || info?.detail || existing?.detail,
+  };
   describe(existing ? tabs.map((tab) => (tab.href === href ? { ...tab, ...entry } : tab)) : [...tabs, entry]);
 }
 
@@ -202,9 +263,23 @@ function restore() {
   restored = true;
   if (isPane()) return;
   try {
-    const stored = window.sessionStorage.getItem(STORAGE_KEY);
+    const session = window.sessionStorage.getItem(STORAGE_KEY);
+    const stored = session ?? window.localStorage.getItem(STORAGE_KEY);
     if (!stored) return;
+    reopenedFromDisk = session === null;
     const parsed: unknown = JSON.parse(stored);
+    const savedWorkspace = (parsed as { lastWorkspaceId?: unknown })?.lastWorkspaceId;
+    if (typeof savedWorkspace === "string") lastWorkspaceId = savedWorkspace;
+    const record = parsed as { scope?: string; workspaceLayouts?: [string, TabLayout][] };
+    if (typeof record?.scope === "string") scope = record.scope;
+    if (Array.isArray(record?.workspaceLayouts)) {
+      for (const [key, view] of record.workspaceLayouts) {
+        if (view?.layout && Array.isArray(view.tabs) && typeof view.focused === "string") {
+          workspaceLayouts.set(key, view);
+          adoptIds(view.layout);
+        }
+      }
+    }
     const savedTabs = (parsed as { tabs?: unknown })?.tabs;
     if (!Array.isArray(savedTabs)) return;
     const valid = savedTabs.filter(
@@ -248,12 +323,27 @@ function subscribe(listener: () => void) {
   };
 }
 
+function conversationFor(workspaceId: string) {
+  if (isPane()) {
+    try {
+      const raw = window.sessionStorage.getItem(STORAGE_KEY);
+      const stored = raw ? JSON.parse(raw) as { workspaceLayouts?: [string, TabLayout][] } : null;
+      return stored?.workspaceLayouts?.find(([key]) => key === workspaceId)?.[1].conversation ?? workspaceId;
+    } catch {
+      return workspaceId;
+    }
+  }
+  return workspaceLayouts.get(workspaceId)?.conversation ?? workspaceId;
+}
+
 const readTabs = () => tabs;
 const readServerTabs = () => SERVER_TABS;
 const readLayout = () => layout;
 const readServerLayout = (): PaneNode => SERVER_LAYOUT;
 const readFocused = () => focused;
 const readServerFocused = () => SERVER_LAYOUT.id;
+const readWorkspace = () => lastWorkspaceId;
+const readServerWorkspace = () => null;
 
 type TabsValue = {
   /** What every open page is called. The order a strip shows them in is the
@@ -263,9 +353,12 @@ type TabsValue = {
    *  than stored: the active tab *is* whatever the router is showing, so
    *  there is no second copy of that fact to fall out of step. */
   activeHref: string;
+  workspaceId: string | null;
   /** Sidebar navigation: the page opens in the focused pane, beside whatever
    *  else is open there. */
   open: (href: string, info?: TabInfo) => void;
+  switchWorkspace: (id: string, info?: TabInfo) => void;
+  conversationFor: (workspaceId: string) => string;
   /** A worker opens to the right, reuses that pane, then uses the source pane
    * once the layout has more than two panes. */
   openSubagent: (href: string, info?: TabInfo, sourcePaneId?: string) => void;
@@ -293,7 +386,7 @@ type TabsValue = {
    *  does not have to wait for its conversation to connect before the tab
    *  stops reading as a raw id. */
   describeWorkspaces: (
-    workspaces: { id: string; name: string; icon?: string; detail?: string }[]
+    workspaces: { id: string; name: string; icon?: string; detail?: string; scopeId?: string }[]
   ) => void;
 };
 
@@ -311,28 +404,40 @@ export function TabsProvider({ children }: { children: ReactNode }) {
   const openTabs = useSyncExternalStore(subscribe, readTabs, readServerTabs);
   const panes = useSyncExternalStore(subscribe, readLayout, readServerLayout);
   const focusedPane = useSyncExternalStore(subscribe, readFocused, readServerFocused);
-  // Where we have asked the router to go. Until the address catches up, the
-  // view already shows the destination, and the effect below must not read
-  // the page we are leaving as one that went missing and put it back.
-  const pending = useRef<string | null>(null);
+  const rememberedWorkspace = useSyncExternalStore(subscribe, readWorkspace, readServerWorkspace);
+  const workspaceId = workspaceFromHref(pathname) ?? rememberedWorkspace;
 
-  const navigate = useCallback(
-    (href: string) => {
-      pending.current = href;
-      router.push(href);
-    },
-    [router]
-  );
+  const navigate = useCallback((href: string) => router.push(href), [router]);
 
   const open = useCallback(
-    (href: string, info?: TabInfo) => {
+    (href: string, info?: TabInfo, sourcePaneId?: string) => {
+      if (isPane()) {
+        window.parent.postMessage({ type: TAB_OPEN_MESSAGE, href, info }, window.location.origin);
+        return;
+      }
+      const id = workspaceFromHref(href);
+      if (id && info?.scopeId) owners.set(id, info.scopeId);
+      const next = scopeFor(href);
+      if (next && !paneHolding(href)) applyScope(next, href, info);
       register(href, info);
-      const pane = paneHolding(href) ?? findLeaf(layout, focused) ?? leaves(layout)[0];
+      const pane = paneHolding(href) ?? (sourcePaneId ? findLeaf(layout, sourcePaneId) : null)
+        ?? findLeaf(layout, focused) ?? leaves(layout)[0];
       commit(mapNode(layout, pane.id, (found) => withTab(found as Leaf, href)), pane.id);
       navigate(href);
     },
     [navigate]
   );
+
+  const switchWorkspace = useCallback((id: string, info?: TabInfo) => {
+    const fallback = `/${encodeURIComponent(id)}`;
+    const targetScope = owners.get(id) ?? id;
+    const href = workspaceLayouts.get(targetScope)?.lastHref ?? fallback;
+    applyScope(targetScope, fallback, info);
+    register(href, href === fallback ? info : undefined);
+    const pane = paneHolding(href) ?? findLeaf(layout, focused) ?? leaves(layout)[0];
+    commit(mapNode(layout, pane.id, (found) => withTab(found as Leaf, href)), pane.id);
+    navigate(href);
+  }, [navigate]);
 
   const openSubagent = useCallback(
     (href: string, info?: TabInfo, sourcePaneId?: string) => {
@@ -357,7 +462,15 @@ export function TabsProvider({ children }: { children: ReactNode }) {
   );
 
   const openHere = useCallback(
-    (href: string, info?: TabInfo) => {
+    (href: string, info?: TabInfo, sourcePaneId?: string) => {
+      if (isPane()) {
+        window.parent.postMessage({ type: TAB_REPLACE_MESSAGE, href, info }, window.location.origin);
+        return;
+      }
+      const next = scopeFor(href);
+      if (next && next !== scope && !paneHolding(href)) {
+        applyScope(next, href, info);
+      }
       register(href, info);
       const elsewhere = paneHolding(href);
       if (elsewhere) {
@@ -366,7 +479,7 @@ export function TabsProvider({ children }: { children: ReactNode }) {
         navigate(href);
         return;
       }
-      const pane = findLeaf(layout, focused) ?? leaves(layout)[0];
+      const pane = (sourcePaneId ? findLeaf(layout, sourcePaneId) : null) || findLeaf(layout, focused) || leaves(layout)[0];
       // In place of the tab you are on: the start page hands its own tab
       // over to what you picked on it rather than piling up beside it.
       const tabsAfter = pane.tabs.map((tab) => (tab === pane.active ? href : tab));
@@ -409,7 +522,7 @@ export function TabsProvider({ children }: { children: ReactNode }) {
   );
 
   const setTitle = useCallback((href: string, title: string) => {
-    if (!title) return;
+    if (!title || workspaceTitles.has(href)) return;
     if (!tabs.some((tab) => tab.href === href && tab.title !== title)) return;
     describe(tabs.map((tab) => (tab.href === href ? { ...tab, title } : tab)));
   }, []);
@@ -420,16 +533,20 @@ export function TabsProvider({ children }: { children: ReactNode }) {
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       const data = event.data;
-      if (data?.type === TAB_OPEN_AGENT_MESSAGE && typeof data.href === "string" && data.href.startsWith("/agents/")) {
+      if ([TAB_OPEN_AGENT_MESSAGE, TAB_OPEN_MESSAGE, TAB_REPLACE_MESSAGE].includes(data?.type)) {
         const frame = [...document.querySelectorAll<HTMLIFrameElement>('[data-slot="pane-frame"]')]
           .find((item) => item.contentWindow === event.source);
-        if (!frame) return;
+        if (!frame || typeof data.href !== "string" || !/^\/(?![\/\\])/.test(data.href)) return;
+        if (data.type === TAB_OPEN_AGENT_MESSAGE && !workspaceFromHref(data.href)) return;
         const sourcePaneId = frame.closest('[data-slot="pane"]')?.getAttribute("data-pane") ?? undefined;
         const info = data.info && typeof data.info === "object" ? {
           title: typeof data.info.title === "string" ? data.info.title : undefined,
           detail: typeof data.info.detail === "string" ? data.info.detail : undefined,
+          icon: typeof data.info.icon === "string" ? data.info.icon : undefined,
         } : undefined;
-        openSubagent(data.href, info, sourcePaneId);
+        if (data.type === TAB_REPLACE_MESSAGE) openHere(data.href, info, sourcePaneId);
+        else if (data.type === TAB_OPEN_MESSAGE) open(data.href, info, sourcePaneId);
+        else openSubagent(data.href, info, sourcePaneId);
         return;
       }
       if (
@@ -444,7 +561,7 @@ export function TabsProvider({ children }: { children: ReactNode }) {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [setTitle, openSubagent]);
+  }, [setTitle, open, openSubagent, openHere]);
 
   const dropTab = useCallback(
     (paneId: string, side: DropSide, href: string, from?: string) => {
@@ -484,22 +601,26 @@ export function TabsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const describeWorkspaces = useCallback(
-    (workspaces: { id: string; name: string; icon?: string; detail?: string }[]) => {
-      const known = new Map(
-        workspaces.map((workspace) => [`/${encodeURIComponent(workspace.id)}`, workspace])
-      );
-      describe(
-        tabs.map((tab) => {
-          const workspace = known.get(tab.href);
-          if (!workspace) return tab;
-          return {
-            ...tab,
-            title: workspace.name,
-            icon: workspace.icon ?? "",
-            detail: workspace.detail ?? "",
-          };
-        })
-      );
+    (workspaces: { id: string; name: string; icon?: string; detail?: string; scopeId?: string }[]) => {
+      owners = new Map(workspaces.map((item) => [item.id, item.scopeId ?? item.id]));
+      if (scope && owners.has(scope)) {
+        const canonical = owners.get(scope)!;
+        if (scope !== canonical) {
+          workspaceLayouts.delete(scope);
+          scope = canonical;
+          rememberLayout();
+          save();
+        }
+      }
+      workspaceTitles = new Map(workspaces.map((workspace) => [
+        `/${encodeURIComponent(workspace.id)}`,
+        { title: workspace.name, icon: workspace.icon ?? "", detail: workspace.detail ?? "" },
+      ]));
+      describe(tabs.map((tab) => {
+        const info = workspaceTitles.get(tab.href);
+        if (!info?.title) return tab;
+        return { ...tab, title: info.title, icon: info.icon, detail: info.detail };
+      }));
     },
     []
   );
@@ -509,9 +630,14 @@ export function TabsProvider({ children }: { children: ReactNode }) {
   // own. The router drives exactly one pane.
   useEffect(() => {
     if (isPane() || UNTABBED.includes(pathname)) return;
-    if (pending.current && pending.current !== pathname) return;
-    pending.current = null;
     const current = findLeaf(layout, focused);
+    if (reopenedFromDisk) {
+      reopenedFromDisk = false;
+      if (pathname === START_HREF && scope && current && current.active !== START_HREF) {
+        router.replace(current.active);
+        return;
+      }
+    }
     const holder = current?.tabs.includes(pathname) ? current : paneHolding(pathname);
     if (holder) {
       if (holder.active !== pathname || holder.id !== focused) {
@@ -522,16 +648,21 @@ export function TabsProvider({ children }: { children: ReactNode }) {
       }
       return;
     }
+    const next = scopeFor(pathname);
+    if (next) applyScope(next, pathname);
     const pane = findLeaf(layout, focused) ?? leaves(layout)[0];
     register(pathname);
     commit(mapNode(layout, pane.id, (found) => withTab(found as Leaf, pathname)), pane.id);
-  }, [pathname, openTabs, panes, focusedPane]);
+  }, [pathname, router]);
 
   const value = useMemo<TabsValue>(
     () => ({
       tabs: openTabs,
       activeHref: pathname,
+      workspaceId,
       open,
+      switchWorkspace,
+      conversationFor,
       openSubagent,
       openHere,
       close,
@@ -544,7 +675,7 @@ export function TabsProvider({ children }: { children: ReactNode }) {
       focusPane,
       resizePane,
     }),
-    [openTabs, pathname, open, openSubagent, openHere, close, selectTab, setTitle, describeWorkspaces,
+    [openTabs, pathname, workspaceId, open, switchWorkspace, openSubagent, openHere, close, selectTab, setTitle, describeWorkspaces,
      panes, focusedPane, dropTab, focusPane, resizePane]
   );
 

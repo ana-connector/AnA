@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { ActivityLattice } from "@/components/workbench-controls";
 import type { ToolEvent, ToolRun } from "@/hooks/useChatSocket";
 import { formatDuration, toolDisplay, toolSummary } from "@/lib/tool-display";
 import { Reasoning } from "@/components/reasoning";
@@ -130,31 +131,32 @@ export function ToolCalls({
 
   return (
     <>
-      <div className="ms-4 flex min-w-0 flex-col gap-2">
+      <div className="flex min-w-0 flex-col rounded-lg border bg-card" data-tool-active={active}>
         <button
           type="button"
           onClick={toggle}
           aria-expanded={open}
-          className="flex min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 py-2 text-left text-base text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+          className="workspace-action workbench-touch flex min-w-0 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-muted/35 px-3 py-2 text-left text-[13px] text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronDownIcon
-            className={cn("size-4 shrink-0 transition-transform", !open && "-rotate-90")}
+            className={cn("size-4 shrink-0 motion-safe:transition-transform", !open && "-rotate-90")}
           />
-          <span className="shrink-0">{active ? `${formatDuration(now - (tools[0]?.started_at_ms ?? observedStart))} 동안 작업 중` : `작업 ${count}회`}</span>
+          {active && <ActivityLattice />}
+          <span className="shrink-0 font-medium text-foreground">{active ? `${formatDuration(now - (tools[0]?.started_at_ms ?? observedStart))} 동안 작업 중` : `작업 ${count}회`}</span>
           {denied > 0 && <span className="shrink-0 text-destructive">거부 {denied}</span>}
           {pending > 0 && <span className="shrink-0">승인 대기 {pending}</span>}
           {/* Closed, the card still says what the last thing it ran was: a bare
               count tells you nothing about whether to open it. */}
-          {!open && !active && <span className="min-w-0 truncate">{lastLabel}</span>}
+          {!open && !active && <span className="min-w-0 flex-1 basis-28 truncate font-mono text-xs" title={lastLabel}>{lastLabel}</span>}
         </button>
 
         {open && reasoning && <Reasoning text={reasoning} />}
         {open && loadingRows && rows.length === 0 && (
-          <p className="ms-4 px-2 py-2 text-base text-muted-foreground">불러오는 중…</p>
+          <p className="px-3 py-2 text-sm text-muted-foreground">불러오는 중…</p>
         )}
 
         {open && (
-          <div className="ms-4 flex max-h-64 min-w-0 flex-col gap-1 overflow-y-auto">
+          <div className="workbench-expand flex max-h-72 min-w-0 flex-col gap-0.5 overflow-y-auto border-t p-1.5">
             {rows.map((tool, index) => {
               const isDeny = tool.verdict === "deny";
               const summary = toolSummary(tool.tool_name, tool.input);
@@ -166,7 +168,7 @@ export function ToolCalls({
                   type="button"
                   onClick={() => show(tool)}
                   className={cn(
-                    "flex w-full cursor-pointer items-start gap-2 rounded-sm px-2 py-2 text-left text-base text-muted-foreground",
+                    "workspace-action workbench-touch flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-2 text-left text-[13px] text-muted-foreground hover:bg-accent",
                     "focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
                   )}
                 >

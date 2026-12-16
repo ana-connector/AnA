@@ -24,13 +24,11 @@ export type ShellUsage = {
 export type ShellMeta = {
   barActions: ReactNode;
   usage: ShellUsage | null;
-  sidebarReloadKey: number;
 };
 
 const EMPTY: ShellMeta = {
   barActions: null,
   usage: null,
-  sidebarReloadKey: 0,
 };
 
 type ShellMetaApi = {
