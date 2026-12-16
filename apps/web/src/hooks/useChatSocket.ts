@@ -177,6 +177,8 @@ export type QuestionRequest = {
 export type SubagentTask = {
   id: string;
   title: string;
+  workspace_id?: string | null;
+  branch?: string | null;
   prompt?: string;
   agent: string;
   /** The permission scope the lead gave this sub-agent, enforced at the gate
@@ -331,6 +333,8 @@ function messagesFromTurns(turns: HistoryTurn[]): ChatMessage[] {
             tasks: subagents.map((task) => ({
               id: task.id,
               title: task.title,
+              branch: task.branch,
+              workspace_id: task.workspace_id,
               prompt: task.prompt,
               agent: task.agent,
               model: task.model ?? undefined,

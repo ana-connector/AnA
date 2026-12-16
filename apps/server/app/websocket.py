@@ -1312,6 +1312,21 @@ async def _build_runner(
 
     delegations = DelegationManager(gate_session.active_delegations)
 
+    async def create_task_branch(name: str):
+        from packages.orchestrator.branch_store import create_branch
+        return await create_branch(app.state.pool, project_id=thread_id, name=name)
+
+    async def save_branch_turn(branch, instruction, output, task):
+        from packages.memory.rag import store_turn
+        await store_turn(
+            app.state.pool, app.state.embedding_model,
+            thread_id=branch.id, session_id=None, prompt=instruction,
+            response=output or task.get("error") or "작업이 종료되었습니다.",
+            cost_usd=None, agent=task.get("agent") or "worker",
+            meta={"blocks": task.get("blocks", []),
+                  **({"error": task["error"]} if task.get("error") else {})},
+        )
+
     async def delegate_worker(title: str, prompt: str, task_id: str = "") -> dict:
         async def spawn() -> dict:
             return await run_routed_task(
@@ -1325,6 +1340,8 @@ async def _build_runner(
                 # Names the worker's branch and worktree, so two browser tabs on the
                 # same workspace cannot pick the same one.
                 thread_id=thread_id,
+                create_task_branch=create_task_branch,
+                save_branch_turn=save_branch_turn,
             )
 
         return await delegations.request(
@@ -1339,6 +1356,8 @@ async def _build_runner(
             "adapters": adapters,
             "adapter_factory": adapter_factory,
             "worker_factory": worker_factory,
+            "create_task_branch": create_task_branch,
+            "save_branch_turn": save_branch_turn,
             "gate_session": gate_session,
             "claude_auth_mode": read_auth_mode(),
             # Where this conversation works. The fan-out needs it to give each

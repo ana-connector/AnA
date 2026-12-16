@@ -191,6 +191,8 @@ def _with_cards(results: list[dict], cards: dict) -> list[dict]:
                 **result,
                 "tools": result.get("tools") or card.get("tools") or [],
                 "blocks": result.get("blocks") or card.get("blocks") or [],
+                "branch": result.get("branch") or card.get("branch"),
+                "workspace_id": result.get("workspace_id") or card.get("workspace_id"),
             }
         merged.append(result)
     claimed = {result.get("id") for result in results}
@@ -921,6 +923,11 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     thread_id = configurable["thread_id"]
     workspace = await get_workspace(pool, thread_id) if configurable.get("workspace_dir") else None
     configurable["workspace_prompt"] = workspace.system_prompt if workspace else ""
+    if workspace and workspace.parent_id:
+        configurable["workspace_prompt"] += (
+            "\nThis is a worker branch, not the project lead. Work directly in this "
+            "branch and report your result. Do not delegate to another branch."
+        )
     if gate_session is not None:
         gate_session.workspace_prompt = configurable["workspace_prompt"]
     embedding_model = configurable["embedding_model"]
@@ -1065,6 +1072,10 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             _status(writer, "delegating", agent, count=len(plan.tasks))
 
             async def announce(result) -> None:
+                card = (configurable.get("native_agents") or {}).get(result.task.id, {})
+                frame_task = result.as_dict()
+                for key in ("branch", "workspace_id"):
+                    frame_task[key] = frame_task.get(key) or card.get(key)
                 writer(
                     {
                         "type": "subagent",
@@ -1072,7 +1083,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                         "session_id": None,
                         "is_error": result.status in ("error", "timeout"),
                         "agent": result.agent or result.task.agent,
-                        "task": result.as_dict(),
+                        "task": frame_task,
                     }
                 )
 
@@ -1115,12 +1126,19 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 worker_route = decide(
                     task.agent, role=WORKER, usage=usage_snapshot
                 )
+                create_branch = configurable.get("create_task_branch")
+                if create_branch and (upstream or task.needs):
+                    raise RuntimeError(
+                        "선행 작업은 별도 브랜치에 보존되어 자동 반영되지 않습니다. "
+                        "필요한 변경을 먼저 병합한 뒤 이 작업을 다시 요청하세요."
+                    )
+                branch = await create_branch(task.title) if create_branch else None
                 tree = (
                     await worktrees.create(workspace_dir, task.id, thread_id=thread_id)
-                    if workspace_dir
+                    if workspace_dir and create_branch is None
                     else None
                 )
-                cwd = tree.path if tree is not None else workspace_dir
+                cwd = branch.path if branch is not None else (tree.path if tree is not None else workspace_dir)
                 # `upstream` is what the supervisor waited for *in this round*.
                 # A task planned in a later round can depend on one that already
                 # finished, so those results are carried in from `finished` —
@@ -1158,12 +1176,32 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                         "tools": [],
                         "blocks": [],
                     })
+                    if branch is not None:
+                        card.update(branch=branch.branch, workspace_id=branch.id, workspace_path=branch.path)
+                        writer({"type": "subagent", "text": "", "session_id": None,
+                                "is_error": False, "agent": worker_route.agent, "task": dict(card)})
                 try:
                     run, checked = await _work_the_task(
                         task, prompt, base_prompt, cwd, worker_route, worker_factory, writer,
                         card=card, tracker=activity,
                     )
                 finally:
+                    if branch is not None:
+                        save = configurable.get("save_branch_turn")
+                        if save is not None:
+                            status = "error" if run is None or run.failed else "done"
+                            record = {**(card or {}), "status": status,
+                                      "error": (run.error if run is not None else "작업이 중단되었습니다.")}
+                            output = mask_secrets(
+                                (run.output if run is not None else "") or "".join(
+                                    b.get("text", "") for b in record.get("blocks", []) if b.get("kind") == "text"
+                                ), configurable.get("secrets") or [])
+                            record["error"] = mask_secrets(record["error"] or "", configurable.get("secrets") or [])
+                            try:
+                                await save(branch, task.prompt, output, record)
+                            except Exception as exc:
+                                if run is not None:
+                                    run.error = f"{run.error or ''}\n브랜치 대화 저장 실패: {mask_secrets(str(exc), configurable.get('secrets') or [])}".strip()
                     if tree is not None:
                         # In `finally`: a worker that raised, or a turn the
                         # user cancelled, used to leave its checkout and its
@@ -1196,6 +1234,11 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                     # the synthesis, the transcript and the turns table all
                     # read this string.
                     run.output = mask_secrets(run.output, configurable.get("secrets") or [])
+                if branch is not None and run is not None:
+                    notice = f"[ANA] 작업 브랜치: {branch.branch} (워크스페이스: {branch.id}). 변경 사항은 자동 병합되지 않았습니다."
+                    run.output = f"{run.output or ''}\n\n{notice}".strip()
+                    run.extras["branch"] = branch.branch
+                    run.extras["workspace_id"] = branch.id
                 if checked is not None and run is not None:
                     run.extras["verification"] = checked.as_dict()
                 if merged is not None and run is not None:
@@ -1293,7 +1336,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             # Per-task checks each passed on their own branch. This is the one
             # that catches two of them being fine separately and broken
             # together — run once, on the merged tree.
-            if plan.verify and workspace_dir:
+            if plan.verify and workspace_dir and not configurable.get("create_task_branch"):
                 turn_check = await verification.verify(plan.verify, workspace_dir)
                 writer(
                     {

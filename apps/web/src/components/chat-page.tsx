@@ -252,7 +252,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
   }, [sessionId, plan, streaming, lastPromptAt]);
 
   const openTask = (task: SubagentTask, turnId?: number) => {
-    openSubagent(agentHref(sessionId, task.id, turnId, lastPromptAt), { title: task.title, detail: task.agent });
+    openSubagent(task.workspace_id ? `/${encodeURIComponent(task.workspace_id)}` : agentHref(sessionId, task.id, turnId, lastPromptAt), { title: task.title, detail: task.branch ?? task.agent });
   };
 
   // Finished turns are what create and rename sessions, so the sidebar list is

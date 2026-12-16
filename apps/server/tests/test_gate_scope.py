@@ -98,6 +98,19 @@ def test_an_unscoped_subagent_is_unaffected(client, tmp_path):
     assert response.json()["decision"] == "allow"
 
 
+def test_branch_worker_cannot_access_parent_workspace(client, tmp_path, monkeypatch):
+    # pytest workspaces live under /tmp, normally exempt for scratch files.
+    monkeypatch.setattr("packages.governance.workspace._TEMP_PREFIXES", ())
+    branch = tmp_path / ".ana" / "branches" / "worker"
+    branch.mkdir(parents=True)
+    session = _register(client, "scope-branch", str(tmp_path))
+    session.native_agents["sub-1"] = {"workspace_path": str(branch), "agent": "codex"}
+    inside = _call(client, session.token, "Read", {"file_path": str(branch / "file.py")})
+    outside = _call(client, session.token, "Read", {"file_path": str(tmp_path / "file.py")})
+    assert inside.json()["decision"] == "allow"
+    assert outside.json()["decision"] != "allow"
+
+
 def test_a_scope_cannot_widen_what_the_rules_deny(client, tmp_path):
     """A scope narrows; it never grants. A write-scoped worker still cannot
     run a destructive command."""

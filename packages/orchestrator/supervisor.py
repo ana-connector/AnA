@@ -64,6 +64,8 @@ class TaskResult:
     # its branch. Both are None when the task asked for neither.
     verification: Optional[dict] = None
     merge: Optional[dict] = None
+    branch: Optional[str] = None
+    workspace_id: Optional[str] = None
     # The gate-screened calls this worker made and its own narration, in order,
     # so one sub-agent's record reads the way the lead's transcript does.
     tools: list = field(default_factory=list)
@@ -86,6 +88,8 @@ class TaskResult:
             "model": self.model,
             "verification": self.verification,
             "merge": self.merge,
+            "branch": self.branch,
+            "workspace_id": self.workspace_id,
             "tools": self.tools,
             "blocks": self.blocks,
         }
@@ -197,6 +201,8 @@ async def run_tasks(
                 result.agent = run.extras.get("agent") or result.agent
                 result.verification = run.extras.get("verification")
                 result.merge = run.extras.get("merge")
+                result.branch = run.extras.get("branch")
+                result.workspace_id = run.extras.get("workspace_id")
                 result.tools = run.extras.get("tools") or result.tools
                 result.blocks = run.extras.get("blocks") or result.blocks
                 if run.failed or run.error:

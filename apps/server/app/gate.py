@@ -699,11 +699,13 @@ async def gate_tool_call(
     # when the command itself matched nothing in the rule set: the CLIs run
     # with their own sandboxes off inside the container, so this is where
     # "outside your workspace" is decided.
+    task_workspace = (session.native_agents.get(body.agent_id, {}).get("workspace_path")
+                      if body.agent_id else None) or session.workspace
     escaping: list[str] = []
-    if session.workspace:
+    if task_workspace:
         escaping = escaping_paths(
             body.tool_input,
-            session.workspace,
+            task_workspace,
             # An agent reading its own CLI logs (or npm's) is not escaping
             # anything, and asking about it cost more than it protected — see
             # agent_state_prefixes(). Writing there still needs a human.
@@ -736,7 +738,7 @@ async def gate_tool_call(
     else:
         scope = Scope.from_payload(body.scope_mode, body.scope_paths)
     scope_reason = scope_violation(
-        body.tool_name, body.tool_input, scope, session.workspace, body.cwd
+        body.tool_name, body.tool_input, scope, task_workspace, body.cwd
     )
     if scope_reason:
         verdict = Verdict(

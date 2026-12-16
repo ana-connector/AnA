@@ -107,12 +107,10 @@ Rules:
   skill list in your system prompt; the skill's procedure is prepended to the
   sub-agent's instruction.
 - At most %(max_tasks)d tasks. (ANA caps how many run at once separately.)
-- **Express order with `needs` when delegation is useful.** Tasks with empty
-  `needs` start together; a task with `needs` starts when its dependencies
-  finish. Keep an ordinary sequence in one execute turn; splitting review,
-  tests and commit into workers adds handoffs without useful parallelism.
-  Example: plan(t1) → backend(t2, needs t1) / design(t3, needs t1) →
-  frontend(t4, needs t3) → deploy(t5, needs t2+t4). t2 and t3 run in parallel.
+- Workers use separate persistent branches and changes are not merged
+  automatically. Do not plan dependent tasks; combine sequential work in one
+  task, or request an explicit merge before continuing. Independent tasks with
+  empty `needs` can run in parallel.
 - Keep ids short (t1, t2 …). `needs` may only name ids you already defined, and
   cycles are rejected.
 - Write each `prompt` so the task can be carried out from that text alone.

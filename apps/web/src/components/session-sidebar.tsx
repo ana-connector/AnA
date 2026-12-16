@@ -35,7 +35,7 @@ import { Logo } from "@/components/logo";
 import { useTabs } from "@/components/tabs";
 import { WorkspaceIcon } from "@/components/workspace-icon";
 import { WorkspaceEditor } from "@/components/workspace-editor";
-import { BranchAgents } from "@/components/branch-agents";
+import { AGENTS_CHANGED, readLiveAgents } from "@/lib/agent-live";
 import { workspaceFromHref } from "@/lib/workspace-routes";
 import { cn } from "@/lib/utils";
 import {
@@ -99,6 +99,7 @@ export function SessionSidebar({
   };
   const { resolvedTheme, setTheme } = useTheme();
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
+  const [runningBranches, setRunningBranches] = useState<Set<string>>(new Set());
   const [loadError, setLoadError] = useState(false);
   // The id of the workspace whose folder is ANA's own source tree, when the
   // repository is mounted. Work there changes ANA, so that row says so.
@@ -175,6 +176,26 @@ export function SessionSidebar({
       state.request++;
     };
   }, [refresh, reloadKey]);
+
+  useEffect(() => {
+    const changed = (id?: string) => {
+      if (id) {
+        const state = readLiveAgents(id);
+        setRunningBranches((previous) => {
+          const next = new Set(previous);
+          for (const workspace of workspaces ?? []) if (workspace.parent_id === id) next.delete(workspace.id);
+          for (const task of state?.tasks ?? []) if (task.workspace_id && task.status === "running") next.add(task.workspace_id);
+          return next;
+        });
+      }
+      void refresh();
+    };
+    const onChange = (event: Event) => changed((event as CustomEvent<string>).detail);
+    window.addEventListener(AGENTS_CHANGED, onChange);
+    const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(AGENTS_CHANGED);
+    if (channel) channel.onmessage = (event) => changed(event.data);
+    return () => { window.removeEventListener(AGENTS_CHANGED, onChange); channel?.close(); };
+  }, [refresh, workspaces]);
 
   useEffect(() => {
     let active = true;
@@ -297,12 +318,12 @@ export function SessionSidebar({
             {item.branch}
           </span>
         </div>
+        {runningBranches.has(item.id) && <span className="ml-auto text-[10px] text-muted-foreground">작업 중</span>}
       </SidebarMenuButton>
       <SidebarMenuAction showOnHover title="브랜치 설정" onClick={() => setEditing(item)}>
         <SettingsIcon strokeWidth={1.5} />
       </SidebarMenuAction>
     </SidebarMenuItem>
-    {selectable && workspaceId === item.id && <BranchAgents workspaceId={item.id} reloadKey={reloadKey} />}
     </div>
   );
 
@@ -383,7 +404,7 @@ export function SessionSidebar({
                   variant="outline"
                   className="ml-auto h-4 shrink-0 border-border px-1.5 text-[10px] text-muted-foreground"
                 >
-                  primary
+                  대장
                 </Badge>
               </SidebarMenuButton>
               <SidebarMenuAction
@@ -394,7 +415,6 @@ export function SessionSidebar({
                 <SettingsIcon strokeWidth={1.5} />
               </SidebarMenuAction>
             </SidebarMenuItem>
-            {primaryActive && <BranchAgents workspaceId={project.id} reloadKey={reloadKey} />}
             {kin.map((branch) => row(branch, selectable))}
           </SidebarMenu>
         )}
