@@ -19,6 +19,15 @@ def append_text(blocks: list[dict], text: str) -> None:
         blocks.append({"kind": "text", "text": text})
 
 
+def append_reasoning(blocks: list[dict], text: str) -> None:
+    if not text:
+        return
+    if blocks and blocks[-1]["kind"] == "reasoning":
+        blocks[-1]["text"] += "\n\n" + text
+    else:
+        blocks.append({"kind": "reasoning", "text": text})
+
+
 def append_tool(blocks: list[dict], tool: dict) -> None:
     """Appends a tool call, or updates the one already recorded for this id: a
     call that needed approval is reported twice (pending, then the decision) and
@@ -52,6 +61,9 @@ class TurnTimeline:
 
     def append_text(self, text: str) -> None:
         append_text(self.blocks, text)
+
+    def append_reasoning(self, text: str) -> None:
+        append_reasoning(self.blocks, text)
 
     def append_tool(self, tool: dict) -> None:
         append_tool(self.blocks, tool)

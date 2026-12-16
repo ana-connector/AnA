@@ -20,11 +20,12 @@ export function Reasoning({
   if (!text.trim()) return null;
 
   return (
-    <div className="rounded-md border border-border bg-background/60">
+    <div>
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
-        className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs text-muted-foreground"
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 rounded-sm px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
       >
         {open ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
         <BrainIcon className="size-3.5" />
