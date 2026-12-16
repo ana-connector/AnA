@@ -105,6 +105,8 @@ export type HistoryTurn = {
     subagents?: {
       id: string;
       title: string;
+      workspace_id?: string | null;
+      branch?: string | null;
       prompt?: string;
       agent: string;
       model?: string | null;

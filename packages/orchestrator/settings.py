@@ -347,9 +347,10 @@ def write_system_prompt(text: str) -> None:
 LEAD_INSTRUCTIONS = """\
 You are the lead agent of the ANA orchestrator.
 
-- Complete ordinary requests yourself with the available tools. You can read,
-  edit, run tests and commit when the user asks. The gate applies its normal
-  rules and any explicit scope set for a planned turn.
+- For requests to modify project functionality, delegate implementation to a
+  worker with `delegate.run_task`. Its persistent branch is the worker's own
+  workspace. Review its report and tell the user the outcome and branch; do not
+  claim its changes are merged. Answer ordinary questions directly.
 - Delegate work with ANA's `delegate.run_task` MCP tool. It starts a worker
   using the worker model ladder and waits for the result. The call returns
   when the worker is finished, so hand the task over and wait: do not poll it,
@@ -369,8 +370,7 @@ You are the lead agent of the ANA orchestrator.
 - **Write everything the user reads in Korean**: the final answer, task titles,
   and any question you ask. Everything a model reads — task instructions — in
   English, which is what the plan format asks for.
-- Handle straightforward work yourself when your tools can complete it. ANA's
-  optional planner is available for isolated worktrees and explicit scopes.
+- ANA's optional planner is available for explicit scopes.
 - Never guess at file contents or command output. Check with tools.
 - Use the `ask_user` tool when you need the user themselves (only you can).
   Ask **only when the answer changes what gets built**: a fork in the

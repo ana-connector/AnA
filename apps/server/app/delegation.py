@@ -109,6 +109,8 @@ async def run_routed_task(
     secrets: list | None = None,
     activity: Optional[ActivityTracker] = None,
     thread_id: str = "",
+    create_task_branch: Optional[Callable[[str], Awaitable[object]]] = None,
+    save_branch_turn: Optional[Callable[[object, str, str, dict], Awaitable[None]]] = None,
 ) -> dict:
     agent_id = f"routed:{uuid.uuid4().hex[:12]}"
     # A delegated worker has no plan, so it has no plan-level context — but the
@@ -141,6 +143,49 @@ async def run_routed_task(
     # The card should exist while the worker's worktree is being prepared,
     # not only after its CLI has started or completed.
     await announce()
+
+    if create_task_branch is not None:
+        try:
+            branch = await create_task_branch(title)
+        except Exception as exc:
+            error = mask_secrets(str(exc), secrets or [])
+            task.update(status="error", error=error)
+            await announce()
+            return {"status": "error", "error": f"작업 브랜치를 만들지 못했습니다: {error}"}
+        task.update(branch=branch.branch, workspace_id=branch.id, workspace_path=branch.path)
+        await announce()
+        try:
+            result = await _run_ladder(
+                routes, task, prompt, branch.path,
+                worker_factory=worker_factory, usage_tracker=usage_tracker,
+                announce=announce, secrets=secrets, activity=activity,
+                agent_id=agent_id, cooldowns=cooldowns,
+            )
+        except asyncio.CancelledError:
+            task.update(status="error", error="작업이 취소되었습니다.")
+            result = {"status": "error", "error": task["error"], "output": _text_so_far(task)}
+            with contextlib.suppress(Exception):
+                await announce()
+            raise
+        except Exception as exc:
+            error = mask_secrets(str(exc), secrets or [])
+            task.update(status="error", error=error)
+            result = {"status": "error", "error": error, "output": _text_so_far(task)}
+        finally:
+            # The checkout and its uncommitted files remain available even on
+            # failure or cancellation. Never merge or remove them implicitly.
+            if save_branch_turn is not None:
+                try:
+                    await save_branch_turn(branch, prompt, task.get("output") or _text_so_far(task), task)
+                except Exception as exc:
+                    task["history_error"] = mask_secrets(str(exc), secrets or [])
+        notice = f"[ANA] 작업 브랜치: {branch.branch} (워크스페이스: {branch.id}). 변경 사항은 자동 병합되지 않았습니다."
+        result["output"] = f"{result.get('output') or ''}\n\n{notice}".strip()
+        if task.get("history_error"):
+            result["output"] += f"\n브랜치 대화 기록 저장 실패: {task['history_error']}"
+        task["output"] = result["output"]
+        await announce()
+        return result
 
     # Same isolation a planned worker gets (apps/server/app/graph.py): its own
     # git worktree on its own branch, merged back when it finishes. Until now a

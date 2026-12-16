@@ -79,6 +79,108 @@ class FakeWorker(AgentAdapter):
         return None
 
 
+async def test_persistent_branch_reports_success_and_preserves_files(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _routing(tmp_path, monkeypatch)
+    checkout = tmp_path / "branch"
+    checkout.mkdir()
+    branch = SimpleNamespace(id="project::worker", branch="ana/branch/worker", path=str(checkout))
+    saved = []
+    frames = []
+
+    async def create(name):
+        assert name == "기능 수정"
+        return branch
+
+    async def save(*args):
+        saved.append(args)
+
+    class Writer(FakeWorker):
+        async def run_stream(self, prompt, session_id=None):
+            (checkout / "change.txt").write_text("work")
+            async for event in super().run_stream(prompt, session_id):
+                yield event
+
+    async def send(frame):
+        frames.append(frame)
+
+    result = await run_routed_task(
+        "기능 수정", "implement", worker_factory=lambda *args: Writer("완료"),
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(), native_agents={}, send=send,
+        create_task_branch=create, save_branch_turn=save,
+    )
+    assert result["status"] == "done"
+    assert branch.branch in result["output"]
+    assert (checkout / "change.txt").read_text() == "work"
+    assert saved[0][0] == branch
+    assert frames[-1]["task"]["workspace_id"] == branch.id
+
+
+async def test_persistent_branch_reports_worker_failure(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _routing(tmp_path, monkeypatch)
+    branch = SimpleNamespace(id="project::worker", branch="ana/branch/worker", path=str(tmp_path))
+    saved = []
+
+    async def create(name):
+        return branch
+
+    async def save(*args):
+        saved.append(args)
+
+    async def send(frame):
+        pass
+
+    result = await run_routed_task(
+        "작업", "implement", worker_factory=lambda *args: FakeWorker("실패", failed=True),
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(), native_agents={}, send=send,
+        create_task_branch=create, save_branch_turn=save,
+    )
+    assert result["status"] == "error"
+    assert branch.branch in result["output"]
+    assert saved[0][3]["status"] == "error"
+
+
+async def test_persistent_branch_keeps_history_on_cancellation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _routing(tmp_path, monkeypatch)
+    branch = SimpleNamespace(id="project::worker", branch="ana/branch/worker", path=str(tmp_path))
+    started = asyncio.Event()
+    saved = []
+    frames = []
+
+    class Waiting(FakeWorker):
+        async def run_stream(self, prompt, session_id=None):
+            yield AdapterEvent(type="text", text="부분 작업")
+            started.set()
+            await asyncio.Event().wait()
+
+    async def create(name):
+        return branch
+
+    async def save(*args):
+        saved.append(args)
+
+    async def send(frame):
+        frames.append(frame)
+
+    running = asyncio.create_task(run_routed_task(
+        "작업", "implement", worker_factory=lambda *args: Waiting(""),
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(), native_agents={}, send=send,
+        create_task_branch=create, save_branch_turn=save,
+    ))
+    await started.wait()
+    running.cancel()
+    import pytest
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert saved[0][2] == "부분 작업"
+    assert frames[-1]["task"]["status"] == "error"
+
+
 async def test_delegation_uses_worker_route_and_shows_korean_title(tmp_path, monkeypatch):
     rules = tmp_path / "routing.yaml"
     rules.write_text("lead:\n  - agent: claude\nworkers:\n  default:\n"
