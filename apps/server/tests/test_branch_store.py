@@ -87,6 +87,11 @@ async def test_a_branch_cannot_have_branches(workspace_pool, repo):
         await create_branch(workspace_pool, project_id=branch.id, name="deeper")
 
 
+async def test_missing_workspace_error_identifies_the_requested_workspace(workspace_pool):
+    with pytest.raises(BranchError, match="missing-project"):
+        await create_branch(workspace_pool, project_id="missing-project", name="worker")
+
+
 async def test_delegated_branch_starts_from_calling_branch_and_merges_back(workspace_pool, repo):
     project = await create_workspace(workspace_pool, name="proj", path=str(repo))
     parent = await create_branch(workspace_pool, project_id=project.id, name="parent")

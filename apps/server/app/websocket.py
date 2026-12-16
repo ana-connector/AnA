@@ -78,7 +78,7 @@ from apps.server.app.runners import (
     TurnRunner,
     background_turns_enabled,
 )
-from packages.orchestrator.workspaces import ensure_workspace
+from packages.orchestrator.workspaces import WorkspacePathError, ensure_workspace
 from packages.observability.metrics import active_sessions
 from packages.orchestrator.handoff import AGENTS
 from packages.orchestrator.routing import AUTO
@@ -702,6 +702,10 @@ async def prepare_conversation(app, requested_id: str) -> ConversationSetup:
                 # start is reported to the user, not a reason to lose the chat:
                 # the turn simply runs on the server as before.
                 container_error = str(exc)
+    except WorkspacePathError:
+        # A deleted branch must never silently turn into an unregistered
+        # conversation with a different directory and a broken delegate.
+        raise
     except Exception:  # noqa: BLE001 - a registry problem must not take chat
         # down; fall back to the directory-per-thread behavior.
         thread_id = requested_id
@@ -781,7 +785,12 @@ async def chat_ws(websocket: WebSocket) -> None:
     # client that disconnects the instant it gets that frame leaves this
     # coroutine parked mid-setup with a subprocess and a gate token that only
     # get cleaned up whenever the task is finally torn down.
-    setup = await prepare_conversation(websocket.app, requested_id)
+    try:
+        setup = await prepare_conversation(websocket.app, requested_id)
+    except WorkspacePathError as exc:
+        await websocket.send_json({"type": "error", "text": str(exc), "is_error": True})
+        await websocket.close(code=1008)
+        return
     thread_id = setup.thread_id
     workspace_dir = setup.workspace_dir
     workspace_name = setup.workspace_name

@@ -76,6 +76,26 @@ async def test_branches_are_on_by_default(repo, monkeypatch):
     assert await branches.can_branch(str(repo)) == ""
 
 
+async def test_git_status_warning_does_not_look_like_dirty_files(repo, tmp_path, monkeypatch):
+    import os
+    import shutil
+
+    git = shutil.which("git")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "git"
+    wrapper.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo "warning: test" >&2; fi\nexec "{git}" "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    assert await branches.can_branch(str(repo)) == ""
+    (repo / "uncommitted.txt").write_text("user data")
+    reason = await branches.can_branch(str(repo))
+    assert "uncommitted.txt" in reason
+    assert str(repo) in reason
+    assert "warning: test" not in reason
+
+
 async def test_branch_refused_without_git(tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()

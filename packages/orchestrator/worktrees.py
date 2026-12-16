@@ -71,21 +71,23 @@ def enabled() -> bool:
 IDENTITY = ("-c", "user.name=AnA", "-c", "user.email=holy9unjinx@gmail.com")
 
 
-async def git(*args: str, cwd: str) -> tuple[int, str]:
+async def git(*args: str, cwd: str, separate_stderr: bool = False) -> tuple[int, str]:
     process = await asyncio.create_subprocess_exec(
         "git",
         *args,
         cwd=cwd,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.PIPE if separate_stderr else asyncio.subprocess.STDOUT,
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
     )
     try:
-        output, _ = await asyncio.wait_for(process.communicate(), timeout=GIT_TIMEOUT_SECONDS)
+        output, error = await asyncio.wait_for(process.communicate(), timeout=GIT_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
         process.kill()
         await process.wait()
         return 124, "git timed out"
+    if separate_stderr and process.returncode and error:
+        output += b"\n" + error
     return process.returncode or 0, output.decode("utf-8", errors="replace").strip()
 
 

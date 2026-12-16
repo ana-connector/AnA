@@ -56,7 +56,11 @@ async def create_branch(
         raise BranchError("브랜치 이름이 필요하다.")
     project = await get_workspace(pool, project_id)
     if project is None:
-        raise BranchError("그런 프로젝트가 없다.")
+        raise BranchError(
+            f"워크스페이스 「{project_id}」를 찾을 수 없습니다. 삭제된 브랜치의 "
+            "대화이거나 워크스페이스 등록에 실패했을 수 있습니다. "
+            "사이드바에서 존재하는 워크스페이스를 다시 열어 주세요."
+        )
     if project.parent_id is not None and not allow_nested:
         raise BranchError("브랜치 아래에는 브랜치를 만들 수 없다. 한 단계까지다.")
 
