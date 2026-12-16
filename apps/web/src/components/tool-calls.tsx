@@ -130,15 +130,15 @@ export function ToolCalls({
 
   return (
     <>
-      <div className="flex min-w-0 flex-col gap-0.5">
+      <div className="ms-4 flex min-w-0 flex-col gap-2">
         <button
           type="button"
           onClick={toggle}
           aria-expanded={open}
-          className="flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-xs text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex min-w-0 cursor-pointer items-center gap-2 rounded-sm px-2 py-2 text-left text-base text-muted-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronDownIcon
-            className={cn("size-3 shrink-0 transition-transform", !open && "-rotate-90")}
+            className={cn("size-4 shrink-0 transition-transform", !open && "-rotate-90")}
           />
           <span className="shrink-0">{active ? `${formatDuration(now - (tools[0]?.started_at_ms ?? observedStart))} 동안 작업 중` : `작업 ${count}회`}</span>
           {denied > 0 && <span className="shrink-0 text-destructive">거부 {denied}</span>}
@@ -150,11 +150,11 @@ export function ToolCalls({
 
         {open && reasoning && <Reasoning text={reasoning} />}
         {open && loadingRows && rows.length === 0 && (
-          <p className="px-1 py-0.5 text-[11px] text-muted-foreground">불러오는 중…</p>
+          <p className="ms-4 px-2 py-2 text-base text-muted-foreground">불러오는 중…</p>
         )}
 
         {open && (
-          <div className="flex max-h-64 min-w-0 flex-col gap-0.5 overflow-y-auto">
+          <div className="ms-4 flex max-h-64 min-w-0 flex-col gap-1 overflow-y-auto">
             {rows.map((tool, index) => {
               const isDeny = tool.verdict === "deny";
               const summary = toolSummary(tool.tool_name, tool.input);
@@ -166,13 +166,13 @@ export function ToolCalls({
                   type="button"
                   onClick={() => show(tool)}
                   className={cn(
-                    "flex w-full items-start gap-2 rounded-sm px-1 py-0.5 text-left text-xs",
-                    "hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+                    "flex w-full cursor-pointer items-start gap-2 rounded-sm px-2 py-2 text-left text-base text-muted-foreground",
+                    "focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
                   )}
                 >
                   <Icon
                     className={cn(
-                      "mt-0.5 size-3.5 shrink-0",
+                      "mt-1 size-4 shrink-0",
                       isDeny ? "text-destructive" : "text-muted-foreground"
                     )}
                   />
