@@ -97,6 +97,7 @@ export type ToolRun = {
 
 export type MessageBlock =
   | { kind: "text"; text: string }
+  | { kind: "reasoning"; text: string }
   | { kind: "tool"; tool: ToolEvent }
   /** Something ANA said about the turn rather than something an agent said in
    *  it: the divider marking where the work moved to another model. Part of the
@@ -753,16 +754,23 @@ export function useChatSocket(initialThreadId: string) {
         }
 
         if (event.type === "reasoning") {
-          pendingReasoningRef.current = `${pendingReasoningRef.current}${
-            pendingReasoningRef.current ? "\n\n" : ""
-          }${event.text}`;
-          const index = agentMessageIndexRef.current;
-          const reasoning = pendingReasoningRef.current;
-          if (index !== null) {
+          if (!event.text) return;
+          if (agentMessageIndexRef.current === null) {
+            agentMessageIndexRef.current = messageCountRef.current;
+            messageCountRef.current += 1;
+            const agent = pendingAgentRef.current;
+            setMessages((prev) => [...prev, { role: "agent", text: "", agent,
+              model: modelsRef.current[agent], blocks: [{ kind: "reasoning", text: event.text }] }]);
+          } else {
+            const index = agentMessageIndexRef.current;
             setMessages((prev) => {
               if (!prev[index]) return prev;
               const next = [...prev];
-              next[index] = { ...next[index], reasoning };
+              const blocks = next[index].blocks ?? [];
+              const last = blocks[blocks.length - 1];
+              next[index] = { ...next[index], blocks: last?.kind === "reasoning"
+                ? [...blocks.slice(0, -1), { kind: "reasoning", text: `${last.text}\n\n${event.text}` }]
+                : [...blocks, { kind: "reasoning", text: event.text }] };
               return next;
             });
           }

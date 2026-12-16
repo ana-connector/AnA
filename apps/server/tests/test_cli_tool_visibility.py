@@ -90,9 +90,9 @@ async def test_a_cursor_lead_turn_sends_its_calls_and_saves_them(tmp_path):
 
     # Saved in order next to what the agent said, and the repeated id is one
     # block, not two commands.
-    assert [block["kind"] for block in timeline.blocks] == ["text", "tool", "tool"]
-    assert timeline.blocks[0]["text"] == "pong"
-    assert [block["tool"]["tool_use_id"] for block in timeline.blocks[1:]] == [
+    assert [block["kind"] for block in timeline.blocks] == ["reasoning", "text", "tool", "tool"]
+    assert timeline.blocks[1]["text"] == "pong"
+    assert [block["tool"]["tool_use_id"] for block in timeline.blocks[2:]] == [
         "call-abc-0", "call-abc-1",
     ]
 
@@ -112,7 +112,7 @@ async def test_an_opencode_lead_turn_saves_its_calls(tmp_path):
         "Read", "Bash",
     ]
     # The calls happen before the answer, and the transcript keeps that order.
-    assert [block["kind"] for block in timeline.blocks] == ["tool", "tool", "text"]
+    assert [block["kind"] for block in timeline.blocks] == ["reasoning", "tool", "tool", "text"]
 
 
 @pytest.mark.asyncio

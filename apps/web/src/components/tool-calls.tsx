@@ -13,6 +13,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { ToolEvent, ToolRun } from "@/hooks/useChatSocket";
 import { formatDuration, toolDisplay, toolSummary } from "@/lib/tool-display";
+import { Reasoning } from "@/components/reasoning";
 
 const VERDICT_LABEL: Record<string, string> = {
   allow: "허용",
@@ -54,6 +55,7 @@ export function ToolCalls({
   loadFullInput,
   loadRun,
   active = false,
+  reasoning,
 }: {
   tools: ToolEvent[];
   /** A run restored from history, where the rows are not on the page yet:
@@ -70,6 +72,7 @@ export function ToolCalls({
   /** Fetches the calls of a restored run, in the order they ran. */
   loadRun?: (run: ToolRun) => Promise<ToolEvent[]>;
   active?: boolean;
+  reasoning?: string;
 }) {
   const [selected, setSelected] = useState<ToolEvent | null>(null);
   // toolUseId -> the arguments as stored, once fetched.
@@ -127,12 +130,12 @@ export function ToolCalls({
 
   return (
     <>
-      <div className="flex min-w-0 flex-col gap-0.5 rounded-md border border-border bg-background/60 p-2">
+      <div className="flex min-w-0 flex-col gap-0.5">
         <button
           type="button"
           onClick={toggle}
           aria-expanded={open}
-          className="flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-[11px] text-muted-foreground hover:bg-muted"
+          className="flex min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-xs text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronDownIcon
             className={cn("size-3 shrink-0 transition-transform", !open && "-rotate-90")}
@@ -145,6 +148,7 @@ export function ToolCalls({
           {!open && !active && <span className="min-w-0 truncate">{lastLabel}</span>}
         </button>
 
+        {open && reasoning && <Reasoning text={reasoning} />}
         {open && loadingRows && rows.length === 0 && (
           <p className="px-1 py-0.5 text-[11px] text-muted-foreground">불러오는 중…</p>
         )}

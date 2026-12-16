@@ -782,6 +782,8 @@ async def _stream_turn(
                 writer({"type": event.type, "text": event.text})
                 continue
             if event.type == "reasoning":
+                if timeline is not None:
+                    timeline.append_reasoning(event.text)
                 writer(
                     {
                         "type": "reasoning",

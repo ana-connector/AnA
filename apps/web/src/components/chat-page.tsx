@@ -116,21 +116,31 @@ export function toolRuns(turn: HistoryTurn): ToolEvent[][] {
 type Grouped =
   | { kind: "text"; text: string }
   | { kind: "notice"; text: string }
-  | { kind: "tools"; tools: ToolEvent[] }
+  | { kind: "reasoning"; text: string }
+  | { kind: "tools"; tools: ToolEvent[]; reasoning?: string }
   /** A run history summarized: already one card, with its rows still on the
    *  server. */
-  | { kind: "tool_run"; run: ToolRun };
+  | { kind: "tool_run"; run: ToolRun; reasoning?: string };
 
 function groupBlocks(blocks: MessageBlock[]): Grouped[] {
   const grouped: Grouped[] = [];
   for (const block of blocks) {
-    if (block.kind === "text" || block.kind === "notice" || block.kind === "tool_run") {
+    if (block.kind === "tool_run") {
+      const last = grouped[grouped.length - 1];
+      const reasoning = last?.kind === "reasoning" ? grouped.pop() as Extract<Grouped, { kind: "reasoning" }> : undefined;
+      grouped.push({ ...block, reasoning: reasoning?.text });
+      continue;
+    }
+    if (block.kind === "text" || block.kind === "notice" || block.kind === "reasoning") {
       grouped.push(block);
       continue;
     }
     const last = grouped[grouped.length - 1];
     if (last?.kind === "tools") last.tools.push(block.tool);
-    else grouped.push({ kind: "tools", tools: [block.tool] });
+    else {
+      const reasoning = last?.kind === "reasoning" ? grouped.pop() as Extract<Grouped, { kind: "reasoning" }> : undefined;
+      grouped.push({ kind: "tools", tools: [block.tool], reasoning: reasoning?.text });
+    }
   }
   return grouped;
 }
@@ -163,6 +173,7 @@ export function BlockList({
             key={index}
             tools={[]}
             run={block.run}
+            reasoning={block.reasoning}
             loadRun={loadRun}
             loadFullInput={loadFullInput}
           />
@@ -170,10 +181,13 @@ export function BlockList({
           <ToolCalls
             key={index}
             tools={block.tools}
+            reasoning={block.reasoning}
             defaultOpen={defaultToolsOpen}
             active={running && index === groupBlocks(blocks).length - 1}
             loadFullInput={loadFullInput}
           />
+        ) : block.kind === "reasoning" ? (
+          <Reasoning key={index} text={block.text} streaming={running && index === groupBlocks(blocks).length - 1} />
         ) : block.kind === "notice" ? (
           // ANA talking about the turn, not an agent talking in it.
           <Marker key={index} variant="separator">
@@ -508,12 +522,6 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                       // width of its own, and made long-form output look like
                       // an aside. Full width, plain body text.
                       <div className="flex min-w-0 flex-col gap-2">
-                        {message.reasoning && (
-                          <Reasoning
-                            text={message.reasoning}
-                            streaming={streaming && index === messages.length - 1}
-                          />
-                        )}
                         {/* Who answered, as a quiet line above the text rather
                             than a label attached to a box. */}
                         {/* Who answered and when it landed. With the prompt's

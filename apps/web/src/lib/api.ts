@@ -121,6 +121,7 @@ export type HistoryTurn = {
  *  screened, or a divider ANA inserted where the work changed model. */
 export type HistoryBlock =
   | { kind: "text"; text: string }
+  | { kind: "reasoning"; text: string }
   | { kind: "tool"; tool: HistoryTool }
   | { kind: "notice"; text: string }
   /** A run of calls, summarized: what a paginated page carries instead of the
