@@ -87,6 +87,25 @@ async def test_a_branch_cannot_have_branches(workspace_pool, repo):
         await create_branch(workspace_pool, project_id=branch.id, name="deeper")
 
 
+async def test_delegated_branch_starts_from_calling_branch_and_merges_back(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    parent = await create_branch(workspace_pool, project_id=project.id, name="parent")
+    parent_path = Path(parent.path)
+    (parent_path / "parent.txt").write_text("parent", encoding="utf-8")
+    _git("add", "parent.txt", cwd=parent_path)
+    _git("commit", "-m", "parent work", cwd=parent_path)
+
+    child = await create_branch(workspace_pool, project_id=parent.id, name="worker", allow_nested=True)
+    assert child.parent_id == parent.id
+    assert child.base_branch == parent.branch
+    assert (Path(child.path) / "parent.txt").read_text() == "parent"
+    (Path(child.path) / "worker.txt").write_text("worker", encoding="utf-8")
+
+    assert (await merge_branch(workspace_pool, child.id)).status == "merged"
+    assert (parent_path / "worker.txt").read_text() == "worker"
+    assert not (repo / "worker.txt").exists()
+
+
 async def test_merge_branch_moves_the_work_into_the_project(workspace_pool, repo):
     project = await create_workspace(workspace_pool, name="proj", path=str(repo))
     branch = await create_branch(workspace_pool, project_id=project.id, name="auth")

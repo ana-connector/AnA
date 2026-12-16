@@ -1320,7 +1320,9 @@ async def _build_runner(
 
     async def create_task_branch(name: str):
         from packages.orchestrator.branch_store import create_branch
-        return await create_branch(app.state.pool, project_id=thread_id, name=name)
+        return await create_branch(
+            app.state.pool, project_id=thread_id, name=name, allow_nested=True
+        )
 
     async def save_branch_turn(branch, instruction, output, task):
         from packages.memory.rag import store_turn

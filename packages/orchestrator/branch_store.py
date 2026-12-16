@@ -44,6 +44,7 @@ async def create_branch(
     name: str,
     branch: Optional[str] = None,
     icon: str = "",
+    allow_nested: bool = False,
 ) -> Workspace:
     """A feature branch of `project_id`: a checkout, and the row that gives it
     a lead agent and a conversation.
@@ -56,7 +57,7 @@ async def create_branch(
     project = await get_workspace(pool, project_id)
     if project is None:
         raise BranchError("그런 프로젝트가 없다.")
-    if project.parent_id is not None:
+    if project.parent_id is not None and not allow_nested:
         raise BranchError("브랜치 아래에는 브랜치를 만들 수 없다. 한 단계까지다.")
 
     slug, checkout = await _create_checkout(
