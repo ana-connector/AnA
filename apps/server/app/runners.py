@@ -29,6 +29,7 @@ from typing import Awaitable, Callable, Optional
 
 from packages.governance.session import GateRegistry, GateSession
 from packages.orchestrator.timeline import TurnTimeline
+from apps.server.app.graph import CLI_INSTRUCTIONS_VERSION
 
 Sink = Callable[[dict], Awaitable[None]]
 
@@ -287,14 +288,24 @@ class TurnRunner:
         try:
             snapshot = await self.graph.aget_state(self.config)
             values = snapshot.values or {}
+            initial = self.config["configurable"].get("initial_worker") if not values else None
+            if initial:
+                agent = initial["agent"] if agent == "auto" else agent
+            if self.config["configurable"].get("worker_branch"):
+                plan_mode = False
             async for event in self.graph.astream(
                 {
                     "prompt": prompt,
                     "agent": agent,
                     "plan_mode": plan_mode,
-                    "session_id": values.get("session_id"),
-                    "session_ids": values.get("session_ids") or {},
-                    "last_agent": values.get("last_agent"),
+                    "session_id": values.get("session_id") or (initial or {}).get("session_id"),
+                    "session_ids": values.get("session_ids") or (
+                        {initial["agent"]: initial["session_id"]} if initial and initial.get("session_id") else {}
+                    ),
+                    "last_agent": values.get("last_agent") or (initial or {}).get("agent"),
+                    "instruction_version": values.get("instruction_version") or (
+                        CLI_INSTRUCTIONS_VERSION if initial else None
+                    ),
                     "response_text": "",
                 },
                 config=self.config,

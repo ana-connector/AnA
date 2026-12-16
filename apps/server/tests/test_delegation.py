@@ -94,6 +94,31 @@ class FakeWorker(AgentAdapter):
         return None
 
 
+async def test_delegated_branch_keeps_the_workers_native_session(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _routing(tmp_path, monkeypatch)
+    checkout = tmp_path / "branch"
+    checkout.mkdir()
+    branch = SimpleNamespace(id="project--branch", branch="ana/branch/branch", path=str(checkout))
+    saved = []
+
+    class SessionWorker(FakeWorker):
+        async def run_stream(self, prompt, session_id=None):
+            yield AdapterEvent(type="result", text="done", session_id="worker-session")
+
+    result = await run_routed_task(
+        "task", "prompt", worker_factory=lambda *args: SessionWorker("done"),
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(), native_agents={},
+        send=lambda frame: asyncio.sleep(0),
+        create_task_branch=lambda title: asyncio.sleep(0, result=branch),
+        save_branch_turn=lambda *args: asyncio.sleep(0, result=saved.append(args)),
+    )
+
+    assert result["status"] == "done"
+    assert saved[0][3]["session_id"] == "worker-session"
+
+
 async def test_persistent_branch_reports_success_and_preserves_files(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

@@ -273,10 +273,11 @@ async def _run_ladder(
     worktree — the same shape `_work_the_task` has in the fan-out."""
     for index, route in enumerate(routes):
         task.update(agent=route.agent, model=route.model, status="running", output="",
-                    blocks=[])
+                    blocks=[], session_id=None)
         await announce()
         idle_for = 0.0
         ran_for = 0.0
+        run = None
         try:
             adapter = worker_factory(route.agent, route.model, route.effort, Scope(), cwd)
             attribute(adapter, agent_id)
@@ -342,6 +343,8 @@ async def _run_ladder(
                 activity.forget(agent_id)
         error = mask_secrets(error, secrets or [])
         output = mask_secrets(output, secrets or [])
+        if run is not None and run.session_id:
+            task["session_id"] = run.session_id
         if not failed:
             task.update(status="done", output=output, model=run.model or route.model)
             await announce()

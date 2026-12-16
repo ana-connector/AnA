@@ -105,6 +105,7 @@ class WorkerRun:
     tokens: int = 0
     # What the CLI said it was running, when it said anything.
     model: Optional[str] = None
+    session_id: Optional[str] = None
     adapter: object = None
     # Set when the worker itself reported a failure rather than raising.
     failed: bool = False

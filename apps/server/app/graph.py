@@ -296,6 +296,8 @@ async def _run_worker(
     run = WorkerRun(adapter=adapter)
     try:
         async for event in adapter.run_stream(prompt, session_id=None):
+            if event.session_id:
+                run.session_id = event.session_id
             if tracker is not None:
                 tracker.touch(key)
             # Reported once, usually on the first frame; kept so the task can
@@ -925,11 +927,6 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     thread_id = configurable["thread_id"]
     workspace = await get_workspace(pool, thread_id) if configurable.get("workspace_dir") else None
     configurable["workspace_prompt"] = workspace.system_prompt if workspace else ""
-    if workspace and workspace.parent_id:
-        configurable["workspace_prompt"] += (
-            "\nThis is a worker branch, not the project lead. Work directly in this "
-            "branch and report your result. Do not delegate to another branch."
-        )
     if gate_session is not None:
         gate_session.workspace_prompt = configurable["workspace_prompt"]
     embedding_model = configurable["embedding_model"]
@@ -950,7 +947,8 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     # asking the user to pick on every message is a choice they cannot make
     # better than the rules can (packages/orchestrator/routing.py).
     usage_snapshot = usage_tracker.snapshot() if usage_tracker is not None else None
-    route = decide(state.get("agent"), role=LEAD, usage=usage_snapshot)
+    route = decide(state.get("agent"), role=WORKER if configurable.get("worker_branch") else LEAD,
+                   usage=usage_snapshot)
     agent = route.agent
     lead_model = route.model
     lead_effort = route.effort

@@ -671,6 +671,7 @@ class ConversationSetup:
     container_prefix: Optional[list] = None
     container_spec: object = None
     container_error: str = ""
+    worker_branch: bool = False
 
 
 async def prepare_conversation(app, requested_id: str) -> ConversationSetup:
@@ -695,11 +696,13 @@ async def prepare_conversation(app, requested_id: str) -> ConversationSetup:
     container_prefix: Optional[list] = None
     container_spec = None
     container_error = ""
+    worker_branch = False
     try:
         workspace = await ensure_workspace(app.state.pool, requested_id)
         thread_id = workspace.id
         workspace_dir = workspace.path
         workspace_name = workspace.name
+        worker_branch = workspace.parent_id is not None
 
         if workspace.container_enabled and containers_enabled():
             spec = ContainerSpec(
@@ -757,6 +760,7 @@ async def prepare_conversation(app, requested_id: str) -> ConversationSetup:
         container_prefix=container_prefix,
         container_spec=container_spec,
         container_error=container_error,
+        worker_branch=worker_branch,
     )
 
 
@@ -784,6 +788,7 @@ async def ensure_runner(app, requested_id: str) -> TurnRunner:
         container_prefix=setup.container_prefix,
         container_spec=setup.container_spec,
         container_error=setup.container_error,
+        worker_branch=setup.worker_branch,
     )
     registry.put(runner)
     return runner
@@ -831,6 +836,7 @@ async def chat_ws(websocket: WebSocket) -> None:
     container_prefix = setup.container_prefix
     container_spec = setup.container_spec
     container_error = setup.container_error
+    worker_branch = setup.worker_branch
 
     app = websocket.app
     registry: RunnerRegistry = app.state.runners
@@ -880,6 +886,7 @@ async def chat_ws(websocket: WebSocket) -> None:
                 container_prefix=container_prefix,
                 container_spec=container_spec,
                 container_error=container_error,
+                worker_branch=worker_branch,
             )
         except Exception as exc:  # noqa: BLE001 - build_adapter() raises on a
             # real misconfiguration (no API key in "api" mode). Say so and
@@ -995,9 +1002,10 @@ async def chat_ws(websocket: WebSocket) -> None:
 
 
 def _replacement_lead_adapters(
-    adapters: dict, gate_token: str, secret_env: dict, workspace_dir: str
+    adapters: dict, gate_token: str, secret_env: dict, workspace_dir: str,
+    role: str = "lead",
 ) -> dict:
-    """Recreate lead CLIs with their current model and fresh MCP configuration."""
+    """Recreate conversation CLIs with their current role and fresh MCP configuration."""
     replacements = {}
     for name, previous in adapters.items():
         if name.startswith("worker/"):
@@ -1008,6 +1016,7 @@ def _replacement_lead_adapters(
             "command_prefix": previous.command_prefix,
             "model": previous.model,
             "effort": previous.effort,
+            "role": role,
         }
         if name == "codex":
             replacements[name] = build_codex_adapter(gate_token, **options)
@@ -1042,6 +1051,7 @@ async def _build_runner(
     container_prefix: Optional[list],
     container_spec,
     container_error: str,
+    worker_branch: bool = False,
 ) -> TurnRunner:
     """Everything one conversation needs, built once and reused by every
     connection that opens it.
@@ -1049,10 +1059,21 @@ async def _build_runner(
     The gate token is registered here rather than per connection, because the
     CLI subprocesses hold it in their environment: a token that died with the
     browser would leave a still-running turn unable to clear the gate."""
+    initial_worker = None
+    if worker_branch:
+        async with app.state.pool.connection() as conn:
+            row = await (await conn.execute(
+                """SELECT agent, session_id FROM turns
+                   WHERE thread_id = %s ORDER BY id DESC LIMIT 1""", (thread_id,)
+            )).fetchone()
+        if row and row[0] in AGENTS:
+            initial_worker = {"agent": row[0], "session_id": row[1]}
+
     gate_registry = app.state.gate_registry
     gate_session = gate_registry.register(
         thread_id, _no_sink, workspace=workspace_dir
     )
+    role = "worker" if worker_branch else "lead"
 
     adapters: dict = {}
     # Which CLIs the settings page has left switched on. A CLI that is off is
@@ -1071,6 +1092,7 @@ async def _build_runner(
                 extra_env=secret_env,
                 workspace_dir=workspace_dir,
                 command_prefix=prefix,
+                role=role,
             )
             if "claude" in allowed else None
         )
@@ -1080,6 +1102,7 @@ async def _build_runner(
                 gate_session.token,
                 extra_env=secret_env,
                 workspace_dir=workspace_dir,
+                role=role,
                 # The Codex side needs its home inside the container too.
                 command_prefix=(
                     exec_prefix(
@@ -1100,6 +1123,7 @@ async def _build_runner(
                 gate_session.token,
                 extra_env=secret_env,
                 workspace_dir=workspace_dir,
+                role=role,
                 # Kimi reads hooks, effort and MCP servers out of its home, so the
                 # container needs to see the same prepared directory.
                 command_prefix=(
@@ -1126,6 +1150,7 @@ async def _build_runner(
                 gate_session.token,
                 extra_env=secret_env,
                 workspace_dir=workspace_dir,
+                role=role,
                 command_prefix=(
                     exec_prefix(
                         container_spec,
@@ -1147,6 +1172,7 @@ async def _build_runner(
                 gate_session.token,
                 extra_env=secret_env,
                 workspace_dir=workspace_dir,
+                role=role,
                 command_prefix=(
                     exec_prefix(
                         container_spec,
@@ -1186,6 +1212,7 @@ async def _build_runner(
                 gate_session.token,
                 extra_env=secret_env,
                 workspace_dir=workspace_dir,
+                role=role,
                 command_prefix=(
                     exec_prefix(container_spec, env={
                         "ANA_GATE_URL": CONTAINER_GATE_URL,
@@ -1221,6 +1248,7 @@ async def _build_runner(
                 workspace_dir=workspace_dir,
                 model=model,
                 effort=effort,
+                role=role,
             )
             adapters[f"claude/{auth_mode}"] = extra
             return extra
@@ -1235,6 +1263,7 @@ async def _build_runner(
                     workspace_dir=workspace_dir,
                     model=model,
                     effort=effort,
+                    role=role,
                     command_prefix=(
                         exec_prefix(container_spec, env={
                             "ANA_GATE_URL": CONTAINER_GATE_URL,
@@ -1250,6 +1279,7 @@ async def _build_runner(
                     workspace_dir=workspace_dir,
                     model=model,
                     effort=effort,
+                    role=role,
                     command_prefix=(
                         exec_prefix(container_spec, env={
                             "ANA_GATE_URL": CONTAINER_GATE_URL,
@@ -1264,6 +1294,7 @@ async def _build_runner(
                     workspace_dir=workspace_dir,
                     model=model,
                     effort=effort,
+                    role=role,
                     command_prefix=prefix,
                 )
             adapters[agent] = chosen
@@ -1373,7 +1404,7 @@ async def _build_runner(
         )
         await store_turn(
             app.state.pool, app.state.embedding_model,
-            thread_id=branch.id, session_id=None, prompt=instruction,
+            thread_id=branch.id, session_id=task.get("session_id"), prompt=instruction,
             response=response,
             cost_usd=None, agent=task.get("agent") or "worker",
             meta=meta,
@@ -1408,6 +1439,8 @@ async def _build_runner(
     config = {
         "configurable": {
             "thread_id": thread_id,
+            "worker_branch": worker_branch,
+            "initial_worker": initial_worker,
             "adapters": adapters,
             "adapter_factory": adapter_factory,
             "worker_factory": worker_factory,
@@ -1450,7 +1483,7 @@ async def _build_runner(
             return
         next_env = {secret.name: secret.value for secret in fresh}
         replacements = _replacement_lead_adapters(
-            adapters, gate_session.token, next_env, workspace_dir
+            adapters, gate_session.token, next_env, workspace_dir, role
         )
         for name, old in list(adapters.items()):
             if name.startswith("worker/"):
