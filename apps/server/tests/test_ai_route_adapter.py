@@ -1,6 +1,7 @@
 import json
 import shutil
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -112,19 +113,40 @@ def test_ai_route_factory_writes_secret_free_provider_overlay(monkeypatch, tmp_p
     from packages.mcp.config_writer import write_opencode_mcp_config
 
     def write_overlay(role, home, **kwargs):
-        write_opencode_mcp_config([], tmp_path, home, kwargs["providers"])
+        write_opencode_mcp_config([], tmp_path, home, kwargs["providers"], kwargs.get("config_dir"))
         return set()
 
     monkeypatch.setattr(websocket, "opencode_mcp", write_overlay)
     adapter = websocket.build_ai_route_adapter(
         extra_env={"AI_ROUTE_API_KEY": "private-test-key"}, workspace_dir=str(tmp_path)
     )
-    overlay = (tmp_path / "ai_route_home/.config/opencode/ana.json").read_text()
+    overlay = Path(adapter.env["OPENCODE_CONFIG"]).read_text()
     assert "private-test-key" not in overlay
     assert json.loads(overlay)["providers"]["airoute"]["settings"]["apiKey"] == "{env:AI_ROUTE_API_KEY}"
     assert adapter.model == "airoute/auto"
     assert adapter.env["AI_ROUTE_API_KEY"] == "private-test-key"
     assert "DATABASE_URL" not in adapter.env
+
+
+def test_ai_route_worker_does_not_rewrite_lead_overlay(monkeypatch, tmp_path):
+    from packages.mcp.config_writer import write_opencode_mcp_config
+
+    monkeypatch.setattr(websocket, "ANA_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("ANA_GOVERNANCE", "off")
+    monkeypatch.setattr(websocket, "ai_route_models", lambda key: ({"id": "auto"},))
+
+    def write_overlay(role, home, **kwargs):
+        write_opencode_mcp_config([], tmp_path, home, kwargs["providers"], kwargs["config_dir"])
+        return set()
+
+    monkeypatch.setattr(websocket, "opencode_mcp", write_overlay)
+    lead = websocket.build_ai_route_adapter(extra_env={"AI_ROUTE_API_KEY": "key"}, role="lead")
+    lead_path = Path(lead.env["OPENCODE_CONFIG"])
+    before = lead_path.stat().st_mtime_ns
+    worker = websocket.build_ai_route_adapter(extra_env={"AI_ROUTE_API_KEY": "key"}, role="worker")
+    assert lead.env["OPENCODE_CONFIG"] != worker.env["OPENCODE_CONFIG"]
+    assert lead_path.stat().st_mtime_ns == before
+    assert Path(worker.env["OPENCODE_CONFIG"]).exists()
 
 
 def test_ai_route_docker_exec_receives_key(monkeypatch, tmp_path):
@@ -188,7 +210,7 @@ async def test_ai_route_uses_chat_completions_with_open_code(monkeypatch, tmp_pa
         from packages.mcp.config_writer import write_opencode_mcp_config
 
         def write_overlay(role, home, **kwargs):
-            write_opencode_mcp_config([], tmp_path, home, kwargs["providers"])
+            write_opencode_mcp_config([], tmp_path, home, kwargs["providers"], kwargs.get("config_dir"))
             return set()
 
         monkeypatch.setattr(websocket, "opencode_mcp", write_overlay)

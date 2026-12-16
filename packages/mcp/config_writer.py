@@ -97,6 +97,7 @@ def write_opencode_mcp_config(
     state_dir: os.PathLike | str,
     opencode_home: os.PathLike | str,
     providers: dict | None = None,
+    config_dir: os.PathLike | str | None = None,
 ) -> Path:
     """Writes the overlay config OPENCODE_CONFIG points at, and returns it.
 
@@ -124,7 +125,7 @@ def write_opencode_mcp_config(
     }
     if providers:
         payload["providers"] = providers
-    path = Path(opencode_home) / ".config" / "opencode"
+    path = Path(config_dir) if config_dir is not None else Path(opencode_home) / ".config" / "opencode"
     path.mkdir(parents=True, exist_ok=True)
     return atomic.write_text(path / "ana.json", json.dumps(payload, indent=2))
 

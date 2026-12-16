@@ -452,7 +452,8 @@ def build_opencode_adapter(
     env["XDG_DATA_HOME"] = str(home / ".local" / "share")
     env["XDG_CONFIG_HOME"] = str(home / ".config")
     env["OPENCODE_CONFIG_DIR"] = OPENCODE_SOURCE_CONFIG
-    env["OPENCODE_CONFIG"] = str(home / ".config" / "opencode" / "ana.json")
+    config_dir = home / ".config" / "ana-sessions" / uuid.uuid4().hex
+    env["OPENCODE_CONFIG"] = str(config_dir / "ana.json")
     if gate_token is not None and gate_enabled():
         env = with_gate(env, GATE_URL, gate_token)
     mcp_servers = opencode_mcp(
@@ -461,6 +462,7 @@ def build_opencode_adapter(
         env=env,
         workspace_dir=workspace_dir or WORKSPACE_DIR,
         check_command=not command_prefix,
+        config_dir=str(config_dir),
     )
     return OpenCodeAdapter(
         workspace_dir=workspace_dir or WORKSPACE_DIR,
@@ -498,8 +500,9 @@ def build_ai_route_adapter(
     env["HOME"] = str(home)
     env["XDG_DATA_HOME"] = str(home / ".local" / "share")
     env["XDG_CONFIG_HOME"] = str(home / ".config")
-    env["OPENCODE_CONFIG_DIR"] = str(home / ".config" / "opencode")
-    env["OPENCODE_CONFIG"] = str(home / ".config" / "opencode" / "ana.json")
+    config_dir = home / ".config" / "ana-sessions" / uuid.uuid4().hex
+    env["OPENCODE_CONFIG_DIR"] = str(config_dir)
+    env["OPENCODE_CONFIG"] = str(config_dir / "ana.json")
     if gate_token is not None and gate_enabled():
         env = with_gate(env, GATE_URL, gate_token)
     models = ai_route_models(key)
@@ -511,6 +514,7 @@ def build_ai_route_adapter(
     mcp_servers = opencode_mcp(
         role, str(home), env=env, workspace_dir=workspace_dir or WORKSPACE_DIR,
         check_command=not command_prefix, providers=ai_route_provider(models),
+        config_dir=str(config_dir),
     )
     if command_prefix and command_prefix[:2] == ["docker", "exec"]:
         # docker exec does not inherit the server's secret environment.
