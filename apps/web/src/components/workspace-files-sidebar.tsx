@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ChevronDownIcon, ChevronRightIcon, FolderIcon, GitBranchIcon, PanelRightCloseIcon, PanelRightOpenIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, FolderIcon, PanelRightCloseIcon, PanelRightOpenIcon } from "lucide-react";
+import { GitBranches } from "@/components/git-branches";
+import { GitGraph } from "@/components/git-graph";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useTabs } from "@/components/tabs";
@@ -39,7 +41,6 @@ function GitOverview({ listing }: { listing: WorkspaceFileListing | null }) {
   const { staged, modified, untracked, conflicts } = listing.summary;
   const parts = [staged && `스테이징 ${staged}`, modified && `수정 ${modified}`, untracked && `새 파일 ${untracked}`, conflicts && `충돌 ${conflicts}`].filter(Boolean);
   return <div className="flex flex-col gap-1 border-b px-3 py-2 text-[11px]">
-    <div className="flex items-center gap-1.5 font-mono text-foreground"><GitBranchIcon className="size-3" /><span className="truncate">{listing.branch ?? "분리된 HEAD"}</span></div>
     <div className="text-muted-foreground">{parts.length ? parts.join(" · ") : "변경 사항 없음"}</div>
   </div>;
 }
@@ -55,15 +56,16 @@ function GitHistory({ workspaceId, revision, git }: { workspaceId: string; revis
     }).catch(() => { if (alive) setError(true); });
     return () => { alive = false; };
   }, [workspaceId, revision, git]);
-  return <section aria-label="Git 이력" className="flex min-h-0 flex-1 flex-col border-t">
+  return <section aria-label="Git 이력" className="flex min-h-0 min-w-0 flex-[2] flex-col border-t">
     <div className="border-b px-3 py-2 text-xs font-medium">Git 트리</div>
+    {git && <GitBranches workspaceId={workspaceId} revision={revision} />}
     <div className="px-3 py-1 text-[11px] text-muted-foreground">원격은 마지막으로 가져온 상태 · 최근 200개 커밋</div>
-    <div className="min-h-0 flex-1 overflow-auto px-3 py-2 text-xs">
+    <div className="min-h-0 min-w-0 flex-1 overflow-auto px-2 py-2 text-xs">
       {!git ? <p className="text-muted-foreground">Git 저장소가 아닙니다.</p>
         : error ? <p className="text-destructive">Git 이력을 읽지 못했습니다.</p>
         : !history ? <p className="text-muted-foreground">이력을 불러오는 중…</p>
         : history.empty ? <p className="text-muted-foreground">커밋이 없습니다.</p>
-        : <pre className="w-max min-w-full font-mono leading-5">{history.lines.join("\n")}</pre>}
+        : <GitGraph lines={history.lines} />}
     </div>
   </section>;
 }
@@ -95,9 +97,9 @@ function Folder({ workspaceId, path, depth, revision, onOpenFile, onRootLoaded, 
 
   const ignored = entry?.git_status === "!!";
   const status = gitLabel(entry?.git_status ?? null);
-  return <div>
+  return <div className="min-w-0 overflow-hidden">
     {depth > 0 && <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} title={entry && fileTitle(entry)}
-      className={cn("flex h-8 w-full items-center gap-1.5 rounded px-2 text-left text-xs hover:bg-accent", ignored && "text-muted-foreground/60")}
+      className={cn("flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded px-2 text-left text-xs hover:bg-accent", ignored && "text-muted-foreground/60")}
       style={{ paddingLeft: `${depth * 18 + 10}px` }}>
       {open ? <ChevronDownIcon className="size-3 shrink-0" /> : <ChevronRightIcon className="size-3 shrink-0" />}
       <FolderTypeIcon name={entry?.name ?? path.split("/").pop() ?? ""} open={open} />
@@ -113,7 +115,7 @@ function Folder({ workspaceId, path, depth, revision, onOpenFile, onRootLoaded, 
         return <button key={child.path} type="button"
           onClick={() => { openTab(fileHref(workspaceId, child.path), { title: child.name, detail: child.path }); onOpenFile?.(); }}
           title={fileTitle(child)}
-          className={cn("flex h-8 w-full items-center gap-1.5 rounded px-2 text-left text-xs hover:bg-accent",
+          className={cn("flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded px-2 text-left text-xs hover:bg-accent",
             activeHref === fileHref(workspaceId, child.path) && "bg-accent",
             child.git_status === "!!" && "text-muted-foreground/60")}
           style={{ paddingLeft: `${(depth + 1) * 18 + 10}px` }}>
@@ -155,23 +157,23 @@ export function WorkspaceFilesSidebar() {
   const listing = gitMeta?.workspaceId === workspaceId ? gitMeta.listing : null;
   return <>
     {collapsed ? <Button variant="ghost" size="icon" className="m-1 hidden shrink-0 md:inline-flex" title="파일 사이드바 열기" onClick={() => setCollapsed(false)}><PanelRightOpenIcon /></Button> :
-      <aside aria-label="프로젝트 파일" className="hidden w-64 shrink-0 flex-col border-l bg-sidebar md:flex">
+      <aside aria-label="프로젝트 파일" className="hidden h-full w-64 min-w-0 max-w-64 shrink-0 flex-col overflow-hidden border-l bg-sidebar md:flex">
         <div className="flex h-9 items-center gap-2 border-b px-2 text-xs font-medium">
           <span className="min-w-0 flex-1 truncate">프로젝트 파일</span>
           <Button variant="ghost" size="icon-xs" title="파일 사이드바 닫기" onClick={() => setCollapsed(true)}><PanelRightCloseIcon /></Button>
         </div>
         <GitOverview listing={listing} />
-        <div className="min-h-0 flex-1 overflow-auto py-2" key={workspaceId}>
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto py-2" key={workspaceId}>
           <Folder workspaceId={workspaceId} path="" depth={0} revision={revision} onRootLoaded={onRootLoaded} />
         </div>
         <GitHistory key={workspaceId} workspaceId={workspaceId} revision={revision} git={listing?.git} />
       </aside>}
     <Button variant="secondary" size="icon" className="fixed right-4 bottom-14 z-30 rounded-full shadow-md md:hidden" title="프로젝트 파일" onClick={() => setMobileOpen(true)}><FolderIcon /></Button>
     <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-      <SheetContent className="w-72 gap-0 bg-sidebar p-0 text-sidebar-foreground">
+      <SheetContent className="w-72 max-w-[100vw] min-w-0 gap-0 overflow-hidden bg-sidebar p-0 text-sidebar-foreground">
         <SheetTitle className="border-b px-4 py-3">프로젝트 파일</SheetTitle>
         <GitOverview listing={listing} />
-        <div className="min-h-0 flex-1 overflow-auto py-2" key={workspaceId}>
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto py-2" key={workspaceId}>
           <Folder workspaceId={workspaceId} path="" depth={0} revision={revision} onOpenFile={() => setMobileOpen(false)} onRootLoaded={onRootLoaded} />
         </div>
         <GitHistory key={workspaceId} workspaceId={workspaceId} revision={revision} git={listing?.git} />

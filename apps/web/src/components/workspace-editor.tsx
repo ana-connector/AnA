@@ -1,9 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArchiveIcon,
-  GitBranchPlusIcon,
   ArchiveRestoreIcon,
   ImageIcon,
   RepeatIcon,
@@ -12,8 +11,6 @@ import {
 } from "lucide-react";
 import {
   RequestError,
-  createBranch,
-  fetchBranchCapability,
   forgetWorkspace,
   mergeBranch,
   updateWorkspace,
@@ -78,49 +75,6 @@ export function WorkspaceEditor({
   // Set when the branch holds commits main does not: the delete came back
   // refused, and the next press is the user saying to drop them anyway.
   const [forceDelete, setForceDelete] = useState(false);
-  // Adding a branch lives here rather than in the sidebar, so the sidebar
-  // stays a list of things to open.
-  // Two names, because they serve different readers: the label is what people
-  // see in the sidebar and the tab, the git name is what the repository gets.
-  const [branchName, setBranchName] = useState("");
-  const [branchRef, setBranchRef] = useState("");
-  const [adding, setAdding] = useState(false);
-  const [branchError, setBranchError] = useState<string | null>(null);
-  // "" means this project can host branches; anything else is the reason it
-  // cannot, which the server words for the user. Asked once, when the dialog
-  // that needs the answer opens — the question shells out to git.
-  const [cannotBranch, setCannotBranch] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (isBranch) return;
-    let live = true;
-    void fetchBranchCapability(workspace.id).then((capability) => {
-      if (live) setCannotBranch(capability.can_branch ? "" : capability.reason);
-    });
-    return () => {
-      live = false;
-    };
-  }, [workspace.id, isBranch]);
-
-  // null means the answer has not arrived yet; "" means this project can host
-  // branches. Anything else is the reason it cannot, worded by the server.
-  const blocked = cannotBranch !== null && cannotBranch !== "";
-
-  const addBranch = async () => {
-    if (!branchName.trim()) return;
-    setAdding(true);
-    try {
-      await createBranch(workspace.id, branchName, branchRef);
-      setBranchName("");
-      setBranchRef("");
-      setBranchError(null);
-      await onSaved();
-    } catch (e) {
-      setBranchError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setAdding(false);
-    }
-  };
 
   const rename = async () => {
     try {
@@ -325,60 +279,6 @@ export function WorkspaceEditor({
         </Field>
         {error && <FieldDescription className="text-destructive">{error}</FieldDescription>}
       </FieldGroup>
-
-      {!isBranch && (
-        <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor={`ws-branch-${workspace.id}`}>브랜치 추가</FieldLabel>
-            <div className="flex items-center gap-2">
-              <Input
-                id={`ws-branch-${workspace.id}`}
-                value={branchName}
-                onChange={(event) => setBranchName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void addBranch();
-                  }
-                }}
-                placeholder="결제 연동"
-                aria-label="브랜치 이름"
-                disabled={blocked}
-              />
-              <Input
-                value={branchRef}
-                onChange={(event) => setBranchRef(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void addBranch();
-                  }
-                }}
-                placeholder="feat/abc"
-                aria-label="브랜치명 (git)"
-                className="font-mono"
-                disabled={blocked}
-              />
-              <Button
-                size="sm"
-                disabled={adding || !branchName.trim() || blocked}
-                onClick={() => void addBranch()}
-              >
-                <GitBranchPlusIcon data-icon="inline-start" />
-                {adding ? "만드는 중…" : "만들기"}
-              </Button>
-            </div>
-            <FieldDescription>
-              {cannotBranch
-                ? cannotBranch
-                : "왼쪽은 사람이 읽는 이름, 오른쪽은 git 브랜치명입니다. 브랜치명을 비우면 이름에서 만들어내는데, 한글 이름이면 사람이 읽을 수 없는 값이 되므로 적어주는 게 좋습니다. 프로젝트 안에 별도 체크아웃과 전용 대장 에이전트가 생깁니다."}
-            </FieldDescription>
-            {branchError && (
-              <FieldDescription className="text-destructive">{branchError}</FieldDescription>
-            )}
-          </Field>
-        </FieldGroup>
-      )}
 
       <FieldGroup>
         <Field>
