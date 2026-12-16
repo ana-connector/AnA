@@ -26,6 +26,8 @@ export default function StartPage() {
   // workspace from the sidebar instead adds a tab and leaves this one alone.
   const { openHere } = useTabs();
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -35,10 +37,13 @@ export default function StartPage() {
     const request = ++loadState.current.request;
     return fetchWorkspaces().then(
       (items) => {
-        if (loadState.current.mounted && loadState.current.request === request) setWorkspaces(items);
+        if (loadState.current.mounted && loadState.current.request === request) {
+          setWorkspaces(items);
+          setLoadError(false);
+        }
       },
       () => {
-        if (loadState.current.mounted && loadState.current.request === request) setWorkspaces([]);
+        if (loadState.current.mounted && loadState.current.request === request) setLoadError(true);
       },
     );
   }, []);
@@ -64,7 +69,9 @@ export default function StartPage() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || creating) return;
+    setCreating(true);
+    setError(null);
     try {
       // Straight into the new conversation: creating a workspace is something
       // you do because you are about to work in it.
@@ -72,6 +79,8 @@ export default function StartPage() {
       open({ ...created, icon: "" } as WorkspaceSummary);
     } catch (e) {
       setError(String(e));
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -118,13 +127,19 @@ export default function StartPage() {
       <div className="grid gap-8 md:grid-cols-2">
         <section className="flex min-w-0 flex-col gap-2">
           <h2 className="text-xs font-medium text-muted-foreground">최근 워크스페이스</h2>
-          {workspaces === null ? (
+          {loadError && (
+            <div role="alert" className="rounded-lg border border-border p-3 text-sm">
+              <p>워크스페이스를 불러오지 못했습니다. 연결을 확인해 주세요.</p>
+              <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => void refresh()}>다시 시도</Button>
+            </div>
+          )}
+          {workspaces === null && loadError ? null : workspaces === null ? (
             <div className="flex flex-col gap-2">
               <Skeleton className="h-8 w-full" />
               <Skeleton className="h-8 w-full" />
             </div>
           ) : recent.length === 0 ? (
-            <p className="text-sm text-muted-foreground">아직 없다. 옆에서 하나 만들자.</p>
+            <p className="text-sm text-muted-foreground">아직 워크스페이스가 없습니다. 새 워크스페이스를 만들어 시작하세요.</p>
           ) : (
             <ItemGroup className="gap-0.5">
               {recent.map((item, index) => (
@@ -193,10 +208,10 @@ export default function StartPage() {
                   비우면 워크스페이스 루트 아래에 새로 만든다. 기존 폴더를 적으면 그대로 쓴다.
                 </FieldDescription>
               </Field>
-              {error && <FieldDescription className="text-destructive">{error}</FieldDescription>}
+              {error && <FieldDescription role="alert" className="text-destructive">{error}</FieldDescription>}
               <Field orientation="horizontal">
-                <Button type="submit" size="sm">
-                  만들고 열기
+                <Button type="submit" size="sm" disabled={creating}>
+                  {creating ? "만드는 중…" : "만들고 열기"}
                 </Button>
               </Field>
             </FieldGroup>
