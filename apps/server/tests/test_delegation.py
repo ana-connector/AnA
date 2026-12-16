@@ -29,6 +29,28 @@ async def test_a_worker_that_finishes_is_answered_in_one_call():
     assert starts == 1
 
 
+async def test_default_delegation_returns_immediately_and_reports_once():
+    active = set()
+    manager = DelegationManager(active)
+    finished = asyncio.Event()
+    reports = []
+
+    async def worker():
+        await finished.wait()
+        return {"status": "done", "output": "completed"}
+
+    async def report(task_id, result):
+        reports.append((task_id, result))
+
+    manager.on_complete = report
+    first = await manager.request(1, "작업", "prompt", worker)
+    assert first["status"] == "running"
+    assert await manager.request(1, "작업", "prompt", worker) == first
+    finished.set()
+    await asyncio.gather(*list(active))
+    assert reports == [(first["task_id"], {"status": "done", "output": "completed"})]
+
+
 async def test_long_delegation_poll_and_retry_keep_one_worker():
     finished = asyncio.Event()
     active: set[asyncio.Task] = set()
@@ -155,6 +177,35 @@ async def test_persistent_branch_reports_success_and_preserves_files(tmp_path, m
     assert (checkout / "change.txt").read_text() == "work"
     assert saved[0][0] == branch
     assert frames[-1]["task"]["workspace_id"] == branch.id
+
+
+async def test_completed_worker_publishes_branch_progress_and_merge_result(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    _routing(tmp_path, monkeypatch)
+    checkout = tmp_path / "branch"
+    checkout.mkdir()
+    branch = SimpleNamespace(id="project--task", branch="ana/branch/task", path=str(checkout))
+    branch_frames = []
+
+    async def publish(branch_id, frame):
+        branch_frames.append((branch_id, frame))
+
+    async def finish(*args):
+        return {"status": "merged", "detail": ""}
+
+    result = await run_routed_task(
+        "task", "prompt", worker_factory=lambda *args: FakeWorker("done"),
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(), native_agents={},
+        send=lambda frame: asyncio.sleep(0),
+        create_task_branch=lambda title: asyncio.sleep(0, result=branch),
+        save_branch_turn=lambda *args: asyncio.sleep(0),
+        finish_task_branch=finish, branch_send=publish,
+    )
+    assert result["status"] == "done"
+    assert [frame["type"] for _, frame in branch_frames][0] == "prompt"
+    assert [frame["type"] for _, frame in branch_frames][-1] == "result"
+    assert all(branch_id == branch.id for branch_id, _ in branch_frames)
 
 
 async def test_persistent_branch_uses_explicit_names_and_saves_original_request(tmp_path, monkeypatch):

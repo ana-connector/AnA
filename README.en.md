@@ -578,9 +578,9 @@ finishes.
   *directory*: each gets its own `git worktree` under `.ana/worktrees/` when the
   workspace is a repository, and AnA merges the branches back one at a time as
   the workers finish. A conflict is reported, never resolved — the branch is
-  left in place and the task result names it. This now covers delegated workers
-  (the lead's `run_task` tool) as well as planned ones; a plain directory has
-  nothing to branch from, so its workers share it as before.
+  left in place and the task result names it. Lead-requested `run_task` workers
+  use separate registered task branches. A plain directory has nothing to
+  branch from, so its planned workers share it as before.
 - **The lead reads the shared files once, not once per worker.** A plan may carry
   a `context` — the workspace-relative files every task needs, plus notes the
   lead already has — and AnA excerpts those files itself and puts them in front
@@ -605,6 +605,11 @@ finishes.
   lead — told only "timeout" — redid the verification by hand.
 - A timeout or an error is a task result, not a turn failure: the lead is told
   what failed, gets whatever the worker produced before it stopped, and answers.
+- A lead-requested `run_task` returns a task ID immediately. The worker runs in
+  a registered task branch whose chat shows its live progress. Completion
+  commits and merges into the calling checkout, then removes the task branch
+  while moving its turn history to the caller. A failed, dirty, or conflicted
+  merge keeps the branch and reports the reason to the lead in a new turn.
 - A rung that refuses for lack of capacity (a spent 5-hour window, a bad
   credential) rests for `ANA_RUNG_COOLDOWN_SECONDS` (default 900) instead of
   being asked again by every following task.

@@ -123,3 +123,28 @@ async def test_branch_runner_builds_worker_adapters_and_reads_its_own_session(mo
         assert runner.config["configurable"]["worker_branch"] is True
     finally:
         await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_restart_reports_interrupted_task_branch_once(tmp_path, monkeypatch):
+    branch = tmp_path / "task"
+    marker = branch / ".ana" / "delegation-running.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("{}", encoding="utf-8")
+    submitted = []
+
+    class Runner:
+        async def submit(self, *args):
+            submitted.append(args)
+
+    from packages.orchestrator import workspaces
+    async def branches(pool, thread_id):
+        assert thread_id == "project"
+        return [SimpleNamespace(name="task", branch="ana/branch/task", path=str(branch))]
+
+    monkeypatch.setattr(workspaces, "list_branches", branches)
+    await websocket.recover_interrupted_delegations(None, Runner(), "project")
+    await websocket.recover_interrupted_delegations(None, Runner(), "project")
+    assert len(submitted) == 1
+    assert "ana/branch/task" in submitted[0][0]
+    assert not marker.exists()

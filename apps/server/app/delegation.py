@@ -28,43 +28,28 @@ from packages.orchestrator.cooldown import label_for, shared as shared_cooldowns
 from packages.orchestrator.routing import WORKER, decide, load_routing_table
 
 
-# How long the server holds one `run_task` call before it admits the worker
-# is still going. This used to be 15 seconds, which turned "delegate this and
-# wait" into "ask again every 15 seconds": a worker that ran for ten minutes
-# cost the lead forty tool calls, each one a round trip through its model,
-# for no information it did not already have. The lead is not supervising the
-# worker — ANA is, by watching its activity (packages/orchestrator/activity.py)
-# — so there is nothing for it to do in the meantime but wait.
-#
-# An hour rather than forever, because the answer still has to reach an MCP
-# client that may have a deadline of its own; when it elapses, the task_id
-# path below resumes the same worker rather than starting a second one.
-_DEFAULT_WAIT_SECONDS = 3600.0
+# Return immediately by default. A configured positive wait remains useful for
+# clients that explicitly want to wait on an existing task id.
+_DEFAULT_WAIT_SECONDS = 0.0
 
 
 def default_wait_seconds() -> float:
     try:
-        return max(1.0, float(os.environ.get("ANA_DELEGATE_WAIT_SECONDS",
+        return max(0.0, float(os.environ.get("ANA_DELEGATE_WAIT_SECONDS",
                                              _DEFAULT_WAIT_SECONDS)))
     except ValueError:
         return _DEFAULT_WAIT_SECONDS
 
 
 class DelegationManager:
-    """One worker per request in a turn, even if an MCP caller times out.
-
-    The call waits for the worker. MCP clients have their own tool-call
-    deadline, though, and a worker can outlive it: when that deadline fires,
-    the lead may retry while the first worker is still running. So the task
-    stays on the server under a stable ID, and a later call with that ID
-    observes the same worker instead of starting another.
-    """
+    """One detached worker per request, with a stable id for inspection."""
 
     def __init__(self, active: set[asyncio.Task], wait_seconds: float | None = None):
         self.active = active
         self.wait_seconds = default_wait_seconds() if wait_seconds is None else wait_seconds
         self.by_id: dict[str, asyncio.Task] = {}
         self.by_request: dict[tuple[int, str, str, str, str], str] = {}
+        self.on_complete: Optional[Callable[[str, dict], Awaitable[None]]] = None
 
     async def request(
         self, generation: int, title: str, prompt: str,
@@ -85,6 +70,20 @@ class DelegationManager:
                 self.by_id[task_id] = task
                 self.active.add(task)
                 task.add_done_callback(self.active.discard)
+                if self.on_complete is not None:
+                    async def report_finished() -> None:
+                        try:
+                            result = await task
+                        except asyncio.CancelledError:
+                            result = {"status": "error", "error": "하위 작업이 중지됐습니다."}
+                        except Exception as exc:
+                            result = {"status": "error", "error": str(exc)}
+                        await self.on_complete(task_id, result)
+                    notification = asyncio.create_task(report_finished())
+                    self.active.add(notification)
+                    notification.add_done_callback(self.active.discard)
+        if self.wait_seconds <= 0 and not task.done():
+            return {"status": "running", "task_id": task_id}
         try:
             result = await asyncio.wait_for(asyncio.shield(task), self.wait_seconds)
         except asyncio.TimeoutError:
@@ -112,6 +111,8 @@ async def run_routed_task(
     thread_id: str = "",
     create_task_branch: Optional[Callable[[str], Awaitable[object]]] = None,
     save_branch_turn: Optional[Callable[[object, str, str, dict], Awaitable[None]]] = None,
+    finish_task_branch: Optional[Callable[[object, str, dict], Awaitable[dict]]] = None,
+    branch_send: Optional[Callable[[str, dict], Awaitable[None]]] = None,
     name: str = "",
     branch_name: str = "",
 ) -> dict:
@@ -141,9 +142,12 @@ async def run_routed_task(
     native_agents[agent_id] = task
 
     async def announce() -> None:
-        await send({"type": "subagent", "text": "", "session_id": None,
+        frame = {"type": "subagent", "text": "", "session_id": None,
                     "is_error": task["status"] == "error",
-                    "agent": task["agent"], "task": dict(task)})
+                    "agent": task["agent"], "task": dict(task)}
+        await send(frame)
+        if branch_send is not None and task.get("workspace_id"):
+            await branch_send(task["workspace_id"], frame)
 
     # The card should exist while the worker's worktree is being prepared,
     # not only after its CLI has started or completed.
@@ -159,6 +163,8 @@ async def run_routed_task(
             await announce()
             return {"status": "error", "error": f"작업 브랜치를 만들지 못했습니다: {error}"}
         task.update(branch=branch.branch, workspace_id=branch.id, workspace_path=branch.path)
+        if branch_send is not None:
+            await branch_send(branch.id, {"type": "prompt", "text": mask_secrets(original_prompt, secrets or []), "agent": selected.agent})
         await announce()
         try:
             result = await _run_ladder(
@@ -172,26 +178,46 @@ async def run_routed_task(
             result = {"status": "error", "error": task["error"], "output": _text_so_far(task)}
             with contextlib.suppress(Exception):
                 await announce()
+                if branch_send is not None:
+                    await branch_send(branch.id, {"type": "error", "text": task["error"],
+                                                  "is_error": True})
             raise
         except Exception as exc:
             error = mask_secrets(str(exc), secrets or [])
             task.update(status="error", error=error)
             result = {"status": "error", "error": error, "output": _text_so_far(task)}
         finally:
-            # The checkout and its uncommitted files remain available even on
-            # failure or cancellation. Never merge or remove them implicitly.
             if save_branch_turn is not None:
                 try:
                     await save_branch_turn(branch, original_prompt,
                                            task.get("output") or _text_so_far(task), task)
                 except Exception as exc:
                     task["history_error"] = mask_secrets(str(exc), secrets or [])
-        notice = f"[ANA] 작업 브랜치: {branch.branch} (워크스페이스: {branch.id}). 변경 사항은 자동 병합되지 않았습니다."
+        if result["status"] == "done" and finish_task_branch is not None:
+            try:
+                finish = await finish_task_branch(branch, title, task)
+            except Exception as exc:
+                finish = {"status": "failed", "detail": str(exc)}
+            task["merge"] = finish
+            if finish["status"] not in ("merged", "empty"):
+                result["status"] = "error"
+                result["error"] = f"작업 병합 실패: {finish.get('detail') or finish['status']}"
+                task.update(status="error", error=result["error"])
+        notice = f"[ANA] 작업 브랜치: {branch.branch} (워크스페이스: {branch.id})."
+        if result["status"] != "done" or finish_task_branch is None:
+            notice += " 브랜치를 보존했습니다."
+        else:
+            notice += " 원래 워크스페이스에 병합했습니다."
         result["output"] = f"{result.get('output') or ''}\n\n{notice}".strip()
         if task.get("history_error"):
             result["output"] += f"\n브랜치 대화 기록 저장 실패: {task['history_error']}"
         task["output"] = result["output"]
         await announce()
+        if branch_send is not None:
+            await branch_send(branch.id, {"type": "result" if result["status"] == "done" else "error",
+                                          "text": result["output"], "is_error": result["status"] != "done"})
+        result["workspace_path"] = branch.path
+        result["workspace_id"] = branch.id
         return result
 
     # Same isolation a planned worker gets (apps/server/app/graph.py): its own

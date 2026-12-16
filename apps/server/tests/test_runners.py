@@ -97,7 +97,7 @@ async def test_a_turn_finishes_with_nobody_attached():
 
 
 @pytest.mark.asyncio
-async def test_cancel_auto_stops_routed_cli_and_delegated_worker():
+async def test_cancel_auto_keeps_detached_delegated_worker_running():
     hold = asyncio.Event()
     lead = FakeAdapter()
     worker = FakeAdapter()
@@ -128,12 +128,24 @@ async def test_cancel_auto_stops_routed_cli_and_delegated_worker():
     assert runner.cancel_current()
     await asyncio.wait_for(cancelled.wait(), timeout=2)
 
-    assert delegated.cancelled()
-    assert task["status"] == "error"
-    assert task["error"] == "사용자가 중지함"
+    assert not delegated.cancelled()
+    assert task["status"] == "running"
     assert lead.terminated == 1
-    assert worker.terminated == 1
+    assert worker.terminated == 0
     await runner.close()
+
+
+@pytest.mark.asyncio
+async def test_detached_worker_keeps_runner_alive_without_blocking_new_turn():
+    runner = _runner(FakeGraph([TEXT, RESULT]))
+    delegated = asyncio.create_task(asyncio.Event().wait())
+    runner.gate_session.active_delegations.add(delegated)
+    try:
+        assert not runner.busy
+        assert runner.idle_for() == 0
+        assert await runner.submit("another instruction", "auto", False)
+    finally:
+        await runner.close()
 
 
 @pytest.mark.asyncio
