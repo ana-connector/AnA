@@ -47,7 +47,7 @@ async def create_branch(
     allow_nested: bool = False,
 ) -> Workspace:
     """A feature branch of `project_id`: a checkout, and the row that gives it
-    a lead agent and a conversation.
+    a conversation.
 
     `name` is the label people read ("add some Feature"); `branch` is the git
     branch ("feat/abc"), derived from the label when the caller leaves it

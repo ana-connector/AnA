@@ -4,7 +4,7 @@ A workspace is one folder and one lead agent, which is one line of work. Two
 features at once meant two workspaces pointing at two copies of the same
 project, with nothing to say they were related. A project can now hold feature
 branches instead: each is a git worktree under `.ana/branches/`, on its own
-branch, driven by its own lead agent in its own conversation.
+branch, driven by its own conversation.
 
 This is not `worktrees.py`. That module gives each *sub-agent of one turn* a
 checkout and merges it back before the turn ends; the checkouts are plumbing
