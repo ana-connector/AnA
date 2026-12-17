@@ -428,9 +428,8 @@ async def patch_workspace(request: Request, workspace_id: str, body: WorkspaceRe
 
 class BranchCreate(BaseModel):
     name: str
-    # The git branch ("feat/abc"). Left out, it is derived from the name —
-    # which for a name with no ASCII in it is a digest nobody can read, so the
-    # UI offers this field.
+    # The git branch ("feat/abc"). Left out, a conventional `<type>/<topic>`
+    # name is derived from the name.
     branch: str | None = None
     start_ref: str = ""
     # An emoji or a small image as a data URL, as for a workspace.

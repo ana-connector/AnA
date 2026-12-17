@@ -92,7 +92,7 @@ def test_create_branch_endpoint_returns_the_child_workspace(client, project_in_r
     assert response.status_code == 200
     body = response.json()
     assert body["parent_id"] == project_id
-    assert body["branch"] == "ana/branch/auth"
+    assert body["branch"] == "feat/auth"
     assert body["base_branch"] == "main"
 
 

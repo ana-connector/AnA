@@ -1541,11 +1541,11 @@ async def _build_runner(
 
     delegations.on_complete = report_delegation
 
-    async def create_task_branch(name: str, branch_name: str = ""):
+    async def create_task_branch(name: str, branch_name: str = "", hint: str = ""):
         from packages.orchestrator.branch_store import create_branch
         branch = await create_branch(
             app.state.pool, project_id=thread_id, name=name,
-            branch=branch_name or None, allow_nested=True,
+            branch=branch_name or None, allow_nested=True, hint=hint,
         )
         marker = Path(branch.path) / ".ana" / "delegation-running.json"
         marker.parent.mkdir(parents=True, exist_ok=True)
@@ -1646,7 +1646,7 @@ async def _build_runner(
                 if branch_runner is not None and branch_runner.busy:
                     raise ValueError("브랜치 대화가 실행 중입니다.")
                 return existing_branch
-            return await create_task_branch(title, branch_name)
+            return await create_task_branch(title, branch_name, prompt)
 
         async def spawn() -> dict:
             record = coordinator.state["tasks"][new_task_id]

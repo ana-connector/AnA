@@ -58,7 +58,7 @@ async def test_create_branch_registers_a_child_workspace(workspace_pool, repo):
     branch = await create_branch(workspace_pool, project_id=project.id, name="인증")
 
     assert branch.parent_id == project.id
-    assert branch.branch.startswith("ana/branch/")
+    assert branch.branch == "feat/auth"
     assert branch.base_branch == "main"
     assert Path(branch.path).is_dir()
     assert Path(branch.path).is_relative_to(repo / ".ana" / "branches")
@@ -291,7 +291,51 @@ async def test_an_omitted_git_name_is_still_derived(workspace_pool, repo):
 
     branch = await create_branch(workspace_pool, project_id=project.id, name="auth")
 
-    assert branch.branch == "ana/branch/auth"
+    assert branch.branch == "feat/auth"
+
+
+async def test_korean_titles_get_conventional_english_names(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+
+    created = [
+        await create_branch(workspace_pool, project_id=project.id, name=title)
+        for title in ("로그인 화면 개선", "문서 오류 수정")
+    ]
+
+    assert [b.branch for b in created] == ["feat/login-screen-improve", "fix/docs-error"]
+
+
+async def test_a_derived_name_that_is_taken_gets_a_short_number(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+
+    first = await create_branch(workspace_pool, project_id=project.id, name="로그인 개선")
+    second = await create_branch(workspace_pool, project_id=project.id, name="로그인 개선")
+    third = await create_branch(workspace_pool, project_id=project.id, name="로그인 개선")
+
+    assert [first.branch, second.branch, third.branch] == [
+        "feat/login-improve", "feat/login-improve-2", "feat/login-improve-3",
+    ]
+
+
+async def test_the_hint_names_a_branch_whose_title_has_no_readable_words(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+
+    branch = await create_branch(
+        workspace_pool, project_id=project.id, name="가나다", hint="Fix docs bugs in README"
+    )
+
+    assert branch.branch == "fix/docs-bugs-readme"
+
+
+async def test_a_legacy_ana_branch_name_still_works_when_explicit(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+
+    branch = await create_branch(
+        workspace_pool, project_id=project.id, name="old", branch="ana/branch/old"
+    )
+    await delete_branch(workspace_pool, branch.id)
+
+    assert branch.branch == "ana/branch/old"
 
 
 async def test_a_git_name_git_refuses_is_reported_in_korean(workspace_pool, repo):

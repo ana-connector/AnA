@@ -471,7 +471,7 @@ async def gate_delete_schedule(
 
 class BranchCreateRequest(BaseModel):
     name: str
-    # The git branch. Derived from the name when the agent leaves it out.
+    # The git branch. A conventional type/topic name is derived from the name when left out.
     branch: str | None = None
 
 

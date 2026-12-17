@@ -21,7 +21,7 @@ TOOL = {
             "title": {"type": "string", "description": "Short task title in Korean"},
             "prompt": {"type": "string", "description": "Self-contained worker instruction"},
             "name": {"type": "string", "description": "Optional human-readable name for the persistent task branch; defaults to title"},
-            "branch": {"type": "string", "description": "Optional exact Git branch name; Git validates it and an existing name is rejected"},
+            "branch": {"type": "string", "description": "Optional exact Git branch name in the type/kebab-case convention, e.g. feat/config-ui-improve or fix/docs-bugs (types: feat, fix, docs, refactor, test, chore, hotfix, release). Git validates it and an existing name is rejected. Left out, ANA derives one from the title"},
             "verify": {"type": "string", "description": "Executable acceptance check, run by ANA before completion"},
             "tier": {"type": "string", "description": "Optional exact configured routing tier name for this task"},
             "task_id": {"type": "string", "description": "ID returned while running; resumes waiting for that same task"},
