@@ -3,7 +3,7 @@ import type { TaskState } from "@/lib/development";
 
 const STATUS_LABEL: Record<string, string> = {
   queued: "대기", running: "실행 중", done: "완료", error: "실패", timeout: "시간 초과",
-  blocked: "입력 필요", unknown: "상태 확인 중",
+  blocked: "입력 필요", cancelled: "취소됨", interrupted: "중단됨", unknown: "상태 확인 중",
 };
 const MERGE_LABEL: Record<string, string> = {
   merged: "병합 완료", empty: "변경 없음", conflict: "충돌", failed: "병합 실패",
@@ -11,8 +11,17 @@ const MERGE_LABEL: Record<string, string> = {
 };
 const STATUS_COLOR: Record<string, string> = {
   queued: "#8b8b94", running: "#4f8cff", done: "#2fa87f", error: "#e5534b",
-  timeout: "#d9822b", blocked: "#d9822b", unknown: "#8b8b94",
+  timeout: "#d9822b", blocked: "#d9822b", cancelled: "#8b8b94", interrupted: "#8b8b94", unknown: "#8b8b94",
 };
+const REVIEW_COLOR = "#6f7fb8";
+const MERGE_FAILED = new Set(["conflict", "failed", "dirty", "moved"]);
+// delegation.py records a stopped worker as status "error" with one of these.
+const STOPPED_BY_USER = /^(작업이 취소|하위 작업이 중지)/;
+
+/** What the task's own record says happened, not how much is left to do.
+ *  A finished task waiting for its branch to be merged is "review", never
+ *  "failed": only a stop, a failed check or a failed merge is a failure. */
+export type DelegationKind = "running" | "queued" | "failed" | "review" | "cancelled" | "done" | "unknown";
 
 export type PlanTaskRef = { task: SubagentTask; turnId?: number };
 
@@ -20,8 +29,7 @@ export type DelegationItem = {
   id: string;
   title: string;
   status: string;
-  /** Needs a person: stopped, failed, or finished with a merge to resolve. */
-  attention: boolean;
+  kind: DelegationKind;
   statusLabel: string;
   detail: string;
   /** Why it needs attention, when the record says. */
@@ -43,7 +51,11 @@ export type Delegation = {
   queued: number;
   done: number;
   total: number;
-  attention: number;
+  /** Stopped with an error, failed its check, or could not be merged. */
+  failed: number;
+  /** Finished fine; only the branch merge is left. */
+  review: number;
+  cancelled: number;
 };
 
 /** Join task status with the current sidebar branch list. Historical records
@@ -71,42 +83,51 @@ export function buildDelegation({ live, finished, durable, visibleWorkspaceIds }
     const retired = mergeStatus === "merged" || mergeStatus === "empty";
     const workspaceId = record?.workspace_id ?? plan?.task.workspace_id ?? undefined;
     if (retired || !workspaceId || !visible.has(workspaceId)) continue;
-    const mergePending = !retired && (Boolean(mergeStatus) || (status === "done" && Boolean(record?.workspace_id || plan?.task.workspace_id)));
-    const stopped = status === "error" || status === "timeout" || status === "blocked";
+    const mergePending = Boolean(mergeStatus) || (status === "done" && Boolean(record?.workspace_id || plan?.task.workspace_id));
+    const check = record?.verification;
+    const checkFailed = Boolean(check) && (check?.failed === true || check?.status === "failed" || check?.status === "error"
+      || (check?.exit_code != null && check.exit_code !== 0) || (check?.passed === false && check?.ran !== false));
+    const error = record?.error || plan?.task.error;
+    const cancelled = status === "cancelled" || status === "interrupted" || (status === "error" && !checkFailed && STOPPED_BY_USER.test(error ?? ""));
+    const kind: DelegationKind = status === "running" ? "running" : status === "queued" ? "queued"
+      : cancelled ? "cancelled"
+      : status === "error" || status === "timeout" || status === "blocked" || checkFailed || MERGE_FAILED.has(mergeStatus) ? "failed"
+      : mergePending ? "review" : status === "done" ? "done" : "unknown";
     const branch = record?.branch ?? plan?.task.branch ?? undefined;
-    const label = mergePending && status === "done" ? `완료 · 병합 대기 · ${MERGE_LABEL[mergeStatus] ?? (mergeStatus || "검토 필요")}`
-      : status === "done" && mergeStatus ? `완료 · ${MERGE_LABEL[mergeStatus] ?? (mergeStatus || "검토 필요")}`
+    const label = cancelled ? STATUS_LABEL[status === "error" ? "cancelled" : status]
+      : kind === "failed" && status === "done" ? `${checkFailed ? "검증 실패" : "병합 실패"}${MERGE_LABEL[mergeStatus] && !checkFailed ? ` · ${MERGE_LABEL[mergeStatus]}` : ""}`
+      : status === "done" && mergePending ? `완료 · 병합 대기${MERGE_LABEL[mergeStatus] ? ` · ${MERGE_LABEL[mergeStatus]}` : ""}`
       : STATUS_LABEL[status] ?? status;
-    const attention = stopped || mergePending;
     const model = plan?.task.model;
     const agent = [record?.agent ?? plan?.task.agent, model].filter(Boolean).join("/");
-    const check = record?.verification;
     items.push({
       id,
       title: record?.title || plan?.task.title || id,
       status,
-      attention,
+      kind,
       statusLabel: label,
       detail: [label, agent, branch].filter(Boolean).join(" · "),
-      note: merge?.detail || merge?.reason || record?.error || plan?.task.error || undefined,
+      note: merge?.detail || merge?.reason || error || undefined,
       commit: merge?.commit?.slice(0, 12),
       verification: check ? `검증 ${check.command ?? ""} ${check.exit_code ?? ""}`.trim() : undefined,
-      color: stopped ? STATUS_COLOR[status] : mergePending ? STATUS_COLOR.blocked : STATUS_COLOR[status] ?? STATUS_COLOR.unknown,
+      color: kind === "review" ? REVIEW_COLOR : kind === "failed" && (status === "done" || status === "running") ? STATUS_COLOR.error : STATUS_COLOR[status] ?? STATUS_COLOR.unknown,
       branch,
       workspaceId: retired ? undefined : workspaceId,
       openable: Boolean(plan || (!retired && workspaceId)),
       plan,
     });
   }
-  const rank = (item: DelegationItem) => item.status === "running" ? 0 : item.status === "queued" ? 1 : item.attention ? 2 : 3;
-  items.sort((a, b) => rank(a) - rank(b));
+  const order: DelegationKind[] = ["running", "queued", "failed", "review", "cancelled", "done", "unknown"];
+  items.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
   const count = (test: (item: DelegationItem) => boolean) => items.filter(test).length;
   return {
     items,
-    running: count((item) => item.status === "running"),
-    queued: count((item) => item.status === "queued"),
-    done: count((item) => item.status === "done"),
+    running: count((item) => item.kind === "running"),
+    queued: count((item) => item.kind === "queued"),
+    done: count((item) => item.kind === "done" || item.kind === "review"),
     total: items.length,
-    attention: count((item) => item.attention),
+    failed: count((item) => item.kind === "failed"),
+    review: count((item) => item.kind === "review"),
+    cancelled: count((item) => item.kind === "cancelled"),
   };
 }

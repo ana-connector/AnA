@@ -4,6 +4,7 @@
   --sm-color: currentColor;
   --sm-done: #22c55e;
   --sm-error: #ef4444;
+  --sm-review: #6f7fb8;
   --sm-fill: 0.06;
   --sm-font: 14px;
   --sm-draw: 240ms;
@@ -37,6 +38,20 @@
   color: var(--sm-error);
 }
 
+.status-mark[data-status='review'] .status-mark__glyph {
+  color: var(--sm-review);
+}
+
+.status-mark__dot {
+  fill: currentColor;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.status-mark[data-status='review'] .status-mark__dot {
+  opacity: 1;
+}
+
 .status-mark__track {
   fill: currentColor;
   stroke: currentColor;
@@ -53,7 +68,8 @@
 }
 
 .status-mark[data-status='done'] .status-mark__track,
-.status-mark[data-status='failed'] .status-mark__track {
+.status-mark[data-status='failed'] .status-mark__track,
+.status-mark[data-status='review'] .status-mark__track {
   fill-opacity: var(--sm-fill);
 }
 
@@ -68,7 +84,8 @@
 
 .status-mark[data-status='running'] .status-mark__ring,
 .status-mark[data-status='done'] .status-mark__ring,
-.status-mark[data-status='failed'] .status-mark__ring {
+.status-mark[data-status='failed'] .status-mark__ring,
+.status-mark[data-status='review'] .status-mark__ring {
   opacity: 1;
 }
 
@@ -116,7 +133,8 @@
   --sm-label-o: 0.7;
 }
 
-.status-mark[data-status='failed'] {
+.status-mark[data-status='failed'],
+.status-mark[data-status='review'] {
   --sm-label-o: 1;
 }
 

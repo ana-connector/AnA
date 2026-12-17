@@ -17,7 +17,7 @@ export type TaskState = {
   id: string; client_id: string; thread_id: string; title: string; status: string;
   agent?: string; branch?: string; workspace_id?: string; error?: string;
   merge?: { status?: string; merged?: boolean; empty?: boolean; commit?: string; detail?: string; reason?: string };
-  verification?: { command?: string; passed?: boolean; failed?: boolean; status?: string; output?: string; reason?: string; exit_code?: number };
+  verification?: { command?: string; ran?: boolean; passed?: boolean; failed?: boolean; status?: string; output?: string; reason?: string; exit_code?: number };
 };
 export type PendingRequest = { id: string; thread_id: string; workspace: string; kind: "approval" | "question" };
 export type Activity = {
