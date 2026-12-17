@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import dynamic from "next/dynamic";
 import { CopyIcon, NetworkIcon } from "lucide-react";
 import {
   useChatSocket,
@@ -20,16 +19,10 @@ import { fetchTurnDetail, type HistoryBlock, type HistoryTurn } from "@/lib/api"
 import { useTabs } from "@/components/tabs";
 import { agentHref } from "@/lib/workspace-routes";
 import { dev, type TaskState } from "@/lib/development";
-import { TaskRecord } from "@/components/workspace-task-status";
+import { DelegationIsland } from "@/components/delegation-island";
+import { buildDelegation, type DelegationItem } from "@/lib/delegation";
 import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { publishLiveAgents } from "@/lib/agent-live";
-// Loaded when a turn actually has a fan-out to draw: the graph brings its own
-// layout library (@xyflow) and its stylesheet, which is a large part of a
-// first load that most conversations never render.
-const PlanGraph = dynamic(
-  () => import("@/components/plan-graph").then((module) => module.PlanGraph),
-  { ssr: false }
-);
 import { Reasoning } from "@/components/reasoning";
 import { PageShell } from "@/components/page-shell";
 import { TurnStatusLine } from "@/components/turn-status";
@@ -353,26 +346,18 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
     const timer = activeTasks || streaming ? window.setInterval(refresh, 2300) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [sessionId, activeTasks, streaming, turnsFinished]);
-  const tasksByPrompt = useMemo(() => {
-    const groups = new Map<string, TaskState[]>();
-    for (const task of taskStates) {
-      const siblings = groups.get(task.client_id) ?? [];
-      groups.set(task.client_id, [...siblings, task]);
-    }
-    return groups;
-  }, [taskStates]);
-
-  const messagePrompts = useMemo(() => {
-    const prompts: (string | undefined)[] = [];
-    let current: string | undefined;
-    for (const message of messages) {
-      if (message.role === "user") current = message.clientId;
-      prompts.push(current);
-    }
-    return prompts;
-  }, [messages]);
-  const currentPromptId = messagePrompts.at(-1);
-  const durablePlan = currentPromptId ? tasksByPrompt.has(currentPromptId) : false;
+  const currentPromptId = messages.findLast((message) => message.role === "user")?.clientId;
+  const durablePlan = currentPromptId ? taskStates.some((task) => task.client_id === currentPromptId) : false;
+  const delegation = useMemo(() => buildDelegation({
+    live: plan?.tasks.map((task) => ({ task })) ?? [],
+    finished: messages.flatMap((message) => message.plan?.tasks.map((task) => ({ task, turnId: message.turnId })) ?? []),
+    durable: taskStates,
+    latestPrompt: currentPromptId,
+  }), [plan, messages, taskStates, currentPromptId]);
+  const openDelegated = (item: DelegationItem) => {
+    if (item.workspaceId) openSubagent(`/${encodeURIComponent(item.workspaceId)}`, { title: item.title, detail: item.branch });
+    else if (item.plan) openTask(item.plan.task, item.plan.turnId);
+  };
 
   const taskWorkspaces = plan?.tasks.flatMap((task) => task.workspace_id ?? []).join(" ") ?? "";
   useEffect(() => {
@@ -382,16 +367,6 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     if (turnsFinished) publishWorkspaceChange({ list: true, files: "all" });
   }, [turnsFinished]);
-
-  // Whether the lead has started writing its answer for the turn in flight.
-  // Once it has, the plan card folds itself: its canvas and task list sit below
-  // the reply, so an open card pushes the sentence you are waiting for out of
-  // the viewport.
-  const leadAnswering = useMemo(() => {
-    if (!streaming) return false;
-    const last = messages[messages.length - 1];
-    return last?.role === "agent" && last.text.trim().length > 0;
-  }, [messages, streaming]);
 
   const copyResponse = async (response: string) => {
     try {
@@ -467,7 +442,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
           </>
       }
     >
-      <div ref={conversationLayout} className="conversation-layout flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <div ref={conversationLayout} className="conversation-layout relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {/* A phone shows one screen at a time, and the one thing that cannot
             wait is the request blocking the turn. Above the transcript, not
             inside it: the transcript is scrolled to its end, so anything
@@ -495,6 +470,8 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
             ))}
           </div>
         )}
+
+        {!workerBranch && <DelegationIsland delegation={delegation} onOpen={openDelegated} />}
 
         <MessageScrollerProvider autoScroll>
           <MessageScroller className="min-h-0 flex-1">
@@ -619,18 +596,6 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                         {/* The user's own text is not markdown; showing it
                             verbatim keeps their formatting intact. */}
                         <p className="max-w-[85%] min-w-0 rounded-2xl rounded-tr-sm bg-muted px-4 py-2.5 text-left whitespace-pre-wrap wrap-anywhere">{message.text}</p>
-                        {message.clientId && (tasksByPrompt.get(message.clientId)?.length ?? 0) > 0 && <section aria-label="하위 작업" className="mt-2 space-y-2">
-                          <p className="text-xs font-medium text-muted-foreground">
-                            완료 {tasksByPrompt.get(message.clientId)?.filter((task) => task.status === "done").length}/{tasksByPrompt.get(message.clientId)?.length}
-                          </p>
-                          {tasksByPrompt.get(message.clientId)?.map((task) => {
-                            const branch = task.workspace_id;
-                            const retired = task.merge?.status === "merged" || task.merge?.status === "empty";
-                            return <TaskRecord key={task.id} task={task} onOpen={branch && !retired
-                              ? () => openSubagent(`/${encodeURIComponent(branch)}`, { title: task.title, detail: task.branch })
-                              : undefined} />;
-                          })}
-                        </section>}
                       </div>
                     ) : (
                       // The agent's reply is not a chat message, it is the
@@ -690,13 +655,6 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                             running={streaming && index === messages.length - 1}
                           />
                         </div>
-                        {message.plan && !tasksByPrompt.has(messagePrompts[index] ?? "") && (
-                          <PlanGraph
-                            plan={message.plan}
-                            onSelectTask={(task) => openTask(task, message.turnId)}
-                            defaultOpen={false}
-                          />
-                        )}
                       </div>
                     )}
                   </MessageScrollerItem>
@@ -713,16 +671,6 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                         {planOutcome.mode === "execute" ? "ANA가 직접 작업합니다" : "ANA가 직접 답합니다"} · 하위 작업 없음{planOutcome.note ? ` (${planOutcome.note})` : ""}
                       </MarkerContent>
                     </Marker>
-                  </MessageScrollerItem>
-                )}
-
-                {plan && !durablePlan && !workerBranch && (
-                  <MessageScrollerItem messageId="plan">
-                    <PlanGraph
-                      plan={plan}
-                      onSelectTask={(task) => openTask(task)}
-                      autoCollapse={leadAnswering && !plan.tasks.some((task) => task.status === "running")}
-                    />
                   </MessageScrollerItem>
                 )}
 
