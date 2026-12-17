@@ -89,7 +89,11 @@ async def schedules_pool(db_pool):
     await run_schedules_migrations(db_pool)
     async with db_pool.connection() as conn:
         await conn.execute("DELETE FROM schedules")
-    return db_pool
+    try:
+        yield db_pool
+    finally:
+        async with db_pool.connection() as conn:
+            await conn.execute("DELETE FROM schedules")
 
 
 @pytest.mark.asyncio
