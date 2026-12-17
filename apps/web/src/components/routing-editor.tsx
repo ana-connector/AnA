@@ -1,607 +1,405 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownIcon, ArrowUpIcon, PlusIcon, XIcon } from "lucide-react";
-import {
-  fetchRouting,
-  fetchUsage,
-  saveRouting,
-  type RoutingRung as Rung,
-} from "@/lib/api";
-import { cn } from "@/lib/utils";
-import {
-  ClaudeIcon,
-  CursorIcon,
-  KimiIcon,
-  OpenAIIcon,
-  OpenCodeIcon,
-  AiRouteIcon,
-} from "@/components/agent-icons";
-import { AGENT_LABELS } from "@/components/ui/agent-toggle";
-import { ModelPicker } from "@/components/model-picker";
-import { MODEL_PICKER_THRESHOLD } from "@/lib/models";
+import { useCallback, useEffect, useState } from "react";
+import { Popover } from "@base-ui/react/popover";
+import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronUpIcon, PlusIcon, RouteIcon, XIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AGENT_LABELS } from "@/components/ui/agent-toggle";
+import { ModelPicker } from "@/components/model-picker";
+import { MODEL_PICKER_THRESHOLD } from "@/lib/models";
+import { COMPOSER_ROUTING_CHANGED, fetchRouting, fetchUsage, saveRouting, type RoutingConfig, type RoutingRung } from "@/lib/api";
 
-
-type Vocabulary = {
-  agents: string[];
-  efforts: Record<string, string[]>;
-  /** What each CLI will accept, discovered where the CLI can be asked. */
-  models: Record<string, string[]>;
-  windows: { key: string; label: string }[];
-  /** CLIs the settings page has switched off: still offered, because a rung
-   *  may be prepared before its CLI is turned back on, but marked. */
-  disabledAgents?: string[];
-  /** Which of those windows each CLI actually has. */
-  windowsByAgent: Record<string, string[]>;
-};
-
-type Ladders = { lead: Rung[]; workers: Record<string, Rung[]> };
-
-type Usage = Record<string, { windows: { key: string; utilization: number | null }[] }>;
-
-const NONE = "__none__";
+const DEFAULT = "__default__";
 const CUSTOM = "__custom__";
+const AUTO = "";
 
-const AGENT_ICON: Record<string, (props: { className?: string }) => React.ReactElement> = {
-  claude: ClaudeIcon,
-  codex: OpenAIIcon,
-  kimi: KimiIcon,
-  tapie: AiRouteIcon,
-  cursor: CursorIcon,
-  opencode: OpenCodeIcon,
-};
+type Usage = Awaited<ReturnType<typeof fetchUsage>>;
 
-function spent(usage: Usage, agent: string, window: string): number | null {
-  const found = (usage[agent]?.windows ?? []).find((entry) => entry.key === window);
-  return found?.utilization ?? null;
+function agentLabel(agent: string) {
+  return AGENT_LABELS[agent as keyof typeof AGENT_LABELS] ?? agent;
 }
 
-/** Which rung answers right now, by the rule the router itself uses: the first
- *  one whose window still has room, and the last one when none does. */
-function activeIndex(rungs: Rung[], usage: Usage, disabled: string[] = []): number {
-  const off = new Set(disabled);
-  for (let index = 0; index < rungs.length; index += 1) {
-    const rung = rungs[index];
-    // The router skips a switched-off CLI before it looks at any window, so
-    // the mark has to as well, or the page points at a rung that cannot run.
-    if (off.has(rung.agent)) continue;
-    if (!rung.window || rung.utilization === null) return index;
-    const used = spent(usage, rung.agent, rung.window) ?? 0;
-    if (used < rung.utilization) return index;
-  }
-  return Math.max(rungs.length - 1, 0);
+function windowUtilization(rung: RoutingRung, usage: Usage) {
+  const value = usage[rung.agent]?.windows.find((window) => window.key === rung.window)?.utilization;
+  return value ?? null;
 }
 
-/** The routing ladder, as a ladder.
- *
- *  It was a YAML text box, then a row of five selects per rung — both of which
- *  asked the reader to hold the rule in their head: "the first rung with room
- *  takes the turn". So the rule is on screen instead. Each rung says what it
- *  costs, what would make ANA leave it, and how full that window is right now,
- *  and the one that would answer this second is marked. Editing a threshold
- *  then has a visible consequence rather than being a number in a box. */
 export function RoutingEditor() {
-  const [ladders, setLadders] = useState<Ladders | null>(null);
-  const [vocabulary, setVocabulary] = useState<Vocabulary | null>(null);
+  const [config, setConfig] = useState<RoutingConfig>();
+  const [draft, setDraft] = useState<RoutingConfig>();
   const [usage, setUsage] = useState<Usage>({});
-  const [dirty, setDirty] = useState(false);
+  const [selectedTier, setSelectedTier] = useState<string>();
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const loadState = useRef({ mounted: false, request: 0 });
-
-  const load = useCallback(async () => {
-    const request = ++loadState.current.request;
-    await fetchRouting().then(
-      (body) => {
-        if (!loadState.current.mounted || loadState.current.request !== request) return;
-        setLadders({ lead: body.lead, workers: body.workers ?? {} });
-        setVocabulary({
-          agents: body.agents,
-          efforts: body.efforts,
-          models: body.models ?? {},
-          windows: body.windows,
-          windowsByAgent: body.windows_by_agent ?? {},
-          disabledAgents: body.disabled_agents ?? [],
-        });
-      },
-      (e) => {
-        if (loadState.current.mounted && loadState.current.request === request) setError(String(e));
-      },
-    );
-    await fetchUsage().then(
-      (agents) => {
-        if (loadState.current.mounted && loadState.current.request === request) setUsage(agents);
-      },
-      () => {
-        // The ladder is editable without live usage; it just reads flatter.
-      },
-    );
-  }, []);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
 
   useEffect(() => {
-    const state = loadState.current;
-    state.mounted = true;
-    void load();
-    return () => {
-      state.mounted = false;
-      state.request++;
-    };
-  }, [load]);
+    let active = true;
+    void fetchRouting().then((data) => {
+      if (!active) return;
+      setConfig(data);
+      setDraft(data);
+    }, (reason: unknown) => {
+      if (active) setError(String(reason));
+    });
+    void fetchUsage().then((data) => {
+      if (active) setUsage(data);
+    }, () => {});
+    return () => { active = false; };
+  }, [loadAttempt]);
 
   const save = async () => {
-    if (!ladders) return;
+    if (!draft) return;
     setSaving(true);
-    setError(null);
+    setError("");
+    setSaved(false);
     try {
-      const stored = await saveRouting(ladders);
-      setLadders({ lead: stored.lead, workers: stored.workers ?? {} });
-      setDirty(false);
-    } catch (e) {
-      setError(String(e));
+      const stored = { ...draft, ...await saveRouting({ lead: draft.lead, workers: draft.workers, tiers: draft.tiers }) };
+      setConfig(stored);
+      setDraft(stored);
+      setSaved(true);
+      window.dispatchEvent(new Event(COMPOSER_ROUTING_CHANGED));
+    } catch (reason) {
+      setError(String(reason));
     } finally {
       setSaving(false);
     }
   };
 
-  if (!ladders || !vocabulary) {
-    return (
-      <div className="flex flex-col gap-3">
-        <Skeleton className="h-9 w-56" />
-        <Skeleton className="h-20 w-full" />
-        <Skeleton className="h-20 w-full" />
-      </div>
-    );
+  const edit = useCallback((next: RoutingConfig) => {
+    setDraft(next);
+    setSaved(false);
+    setError("");
+  }, []);
+
+  if (!draft) {
+    return error ? (
+      <Alert variant="destructive">
+        <AlertTitle>라우팅 설정을 불러오지 못했습니다</AlertTitle>
+        <AlertDescription>{error}</AlertDescription>
+        <Button variant="outline" size="sm" onClick={() => { setError(""); setLoadAttempt((attempt) => attempt + 1); }}>
+          다시 시도
+        </Button>
+      </Alert>
+    ) : <Skeleton className="h-56 w-full" />;
   }
 
-  const profiles = Object.keys(ladders.workers);
+  const tiers = draft.tiers ?? [];
+  const rows = draft.lead;
+  const tier = selectedTier ?? tiers.find((name) => rows.some((row) => row.tier === name)) ?? tiers[0];
+  const auto = tier === AUTO;
+  const shown = rows.flatMap((row, index) => auto || row.tier === tier ? [{ row, index }] : []);
+  const dirty = draft !== config;
+  const fallback = tiers.slice(0, tiers.indexOf(tier)).reverse().filter((name) => rows.some((row) => row.tier === name));
+  const availableAgents = draft.agents.filter((agent) => auto || !shown.some(({ row }) => row.agent === agent));
+  const unassigned = rows.flatMap((row, index) =>
+    !row.tier && availableAgents.includes(row.agent) ? [{ row, index }] : [],
+  );
 
-  const update = (name: string, rungs: Rung[]) => {
-    setLadders((previous) => {
-      if (!previous) return previous;
-      return name === "lead"
-        ? { ...previous, lead: rungs }
-        : { ...previous, workers: { ...previous.workers, [name]: rungs } };
+  const updateRows = (next: RoutingRung[]) => edit({ ...draft, lead: next });
+  const replace = (index: number, row: RoutingRung) => updateRows(rows.map((entry, i) => i === index ? row : entry));
+  const move = (index: number, target: number) => {
+    const next = [...rows];
+    [next[index], next[target]] = [next[target], next[index]];
+    updateRows(next);
+  };
+  const updateTiers = (next: string[], from?: string, to = "") => {
+    const rename = (entries: RoutingRung[]) => from === undefined ? entries
+      : entries.map((row) => row.tier === from ? { ...row, tier: to } : row);
+    edit({
+      ...draft,
+      tiers: next,
+      lead: rename(draft.lead),
+      workers: Object.fromEntries(Object.entries(draft.workers).map(([name, entries]) => [name, rename(entries)])),
     });
-    setDirty(true);
+    if (from === tier && from !== undefined) setSelectedTier(to || next[0]);
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      {error ? (
+    <section className="flex flex-col gap-4">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <h2 className="flex items-center gap-2 text-base font-semibold"><RouteIcon className="size-4" aria-hidden="true" /> 모델 라우팅</h2>
+          <p className="text-sm text-muted-foreground">단계별로 사용할 CLI, 모델, 사용량 한도를 정하세요.</p>
+        </div>
+        <Button onClick={save} disabled={!dirty || saving}>
+          {saving ? "저장 중…" : "라우팅 저장"}
+        </Button>
+      </header>
+      {error && (
         <Alert variant="destructive">
-          <AlertTitle>저장하지 못했습니다</AlertTitle>
+          <AlertTitle>라우팅을 저장하지 못했습니다</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
-      ) : null}
+      )}
+      <fieldset disabled={saving} className="grid min-w-0 gap-4 rounded-xl border bg-card p-3 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="max-w-[54ch] text-sm text-muted-foreground">
+            하위 에이전트는 위임한 에이전트와 같은 단계와 모델로 시작합니다. 위임할 때 단계 이름을 지정해 바꿀 수 있습니다.
+          </p>
+          <Popover.Root>
+            <Popover.Trigger render={<Button variant="outline" className="group min-h-11 basis-full justify-between sm:basis-auto sm:min-w-60" disabled={saving} />}>
+              단계 관리 <ChevronUpIcon className="size-4 group-data-[popup-open]:rotate-180" aria-hidden="true" />
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Positioner
+                side="top"
+                align="end"
+                sideOffset={6}
+                collisionPadding={12}
+                collisionAvoidance={{ side: "none", align: "shift", fallbackAxisSide: "none" }}
+                className="z-50"
+              >
+                <Popover.Popup
+                  initialFocus={(interaction) => interaction === "keyboard"}
+                  className="grid w-80 max-h-[var(--available-height)] max-w-[var(--available-width)] origin-[var(--transform-origin)] gap-2 overflow-y-auto overscroll-contain rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg motion-safe:transition-[opacity,scale] motion-safe:duration-150 data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:scale-95 data-[ending-style]:opacity-0"
+                >
+                  <div className="flex flex-col gap-1 pb-1">
+                    <Popover.Title className="text-sm font-semibold">단계 관리</Popover.Title>
+                    <Popover.Description className="text-xs text-muted-foreground">
+                      위에서부터 낮은 단계입니다. 이름과 순서는 채팅의 단계 선택에도 적용됩니다.
+                    </Popover.Description>
+                  </div>
+                  {tiers.map((name, index) => (
+                    <div key={name} className="flex items-center gap-1">
+                      <Input className="min-w-0" aria-label={`${index + 1}번째 단계 이름`} defaultValue={name} maxLength={64} disabled={saving}
+                        onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+                        onBlur={(event) => {
+                          const value = event.currentTarget.value.trim();
+                          if (!value || tiers.includes(value)) {
+                            event.currentTarget.value = name;
+                            return;
+                          }
+                          updateTiers(tiers.map((entry) => entry === name ? value : entry), name, value);
+                        }} />
+                      {([-1, 1] as const).map((offset) => (
+                        <Button key={offset} size="icon-sm" variant="ghost" className="size-11 shrink-0" disabled={saving || !tiers[index + offset]}
+                          aria-label={`${name} ${offset < 0 ? "위로" : "아래로"} 이동`} onClick={() => {
+                            const next = [...tiers];
+                            [next[index], next[index + offset]] = [next[index + offset], next[index]];
+                            updateTiers(next);
+                          }}>{offset < 0 ? <ArrowUpIcon /> : <ArrowDownIcon />}</Button>
+                      ))}
+                      <Button size="icon-sm" variant="ghost" className="size-11 shrink-0" disabled={saving || tiers.length < 2} aria-label={`${name} 삭제`}
+                        title="연결된 CLI는 기본 자동 라우팅에 남습니다"
+                        onClick={() => updateTiers(tiers.filter((entry) => entry !== name), name)}><XIcon /></Button>
+                    </div>
+                  ))}
+                  <Button variant="outline" size="sm" className="w-fit" disabled={saving} onClick={() => {
+                    let number = tiers.length + 1;
+                    while (tiers.includes(`단계 ${number}`)) number++;
+                    const name = `단계 ${number}`;
+                    updateTiers([...tiers, name]);
+                    setSelectedTier(name);
+                  }}><PlusIcon /> 단계 추가</Button>
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
+        </div>
 
-      <div className="flex flex-col gap-1">
-        <h2 className="text-sm font-medium">자동 라우팅 규칙</h2>
-        <p className="max-w-[70ch] text-sm text-muted-foreground">
-          위에서부터 <strong className="font-medium text-foreground">아직 여유가 있는 첫
-          단계</strong>가 그 턴을 맡습니다. 각 단계의 막대는 지금 그 창이 얼마나 찼는지이고,
-          눈금은 다음 단계로 넘어가는 지점입니다.
-        </p>
-      </div>
-
-      <Tabs defaultValue="lead">
-        <TabsList>
-          <TabsTrigger value="lead">대장</TabsTrigger>
-          {profiles.map((name) => (
-            <TabsTrigger key={name} value={name}>
-              하위 에이전트{name === "default" ? "" : ` · ${name}`}
-            </TabsTrigger>
+        <div className="flex flex-wrap gap-1.5 border-b pb-3" role="group" aria-label="라우팅 단계 선택">
+          {[...tiers, AUTO].map((name) => (
+            <Button key={name} variant={tier === name ? "default" : "outline"} size="sm"
+              className="min-h-11 max-w-full" aria-pressed={tier === name} onClick={() => setSelectedTier(name)}>
+              <span className="truncate">{name === AUTO ? "기본 자동" : name}</span>
+              {name !== AUTO && <span className="tabular-nums opacity-75">{rows.filter((row) => row.tier === name).length}</span>}
+            </Button>
           ))}
-        </TabsList>
+        </div>
 
-        <TabsContent value="lead">
-          <Ladder
-            rungs={ladders.lead}
-            vocabulary={vocabulary}
-            usage={usage}
-            onChange={(rungs) => update("lead", rungs)}
-          />
-        </TabsContent>
-        {profiles.map((name) => (
-          <TabsContent key={name} value={name}>
-            <Ladder
-              rungs={ladders.workers[name]}
-              vocabulary={vocabulary}
-              usage={usage}
-              onChange={(rungs) => update(name, rungs)}
-            />
-          </TabsContent>
-        ))}
-      </Tabs>
+        <div className="space-y-1">
+          <h3 className="break-words text-sm font-semibold">{auto ? "기본 자동 라우팅" : `${tier} 단계`}</h3>
+          <p className="break-words text-sm text-muted-foreground">
+            {auto ? "채팅에서 단계를 고르지 않으면 위에서부터 시도합니다. 모두 한도에 도달하면 마지막으로 켜진 CLI를 사용합니다."
+              : "CLI를 위에서부터 시도합니다. 채팅에서 선택한 CLI가 이 단계에 있으면 우선합니다."}
+          </p>
+          {!auto && <p className="break-words text-sm text-muted-foreground">
+            {fallback.length ? `사용 가능한 CLI가 없을 때 내려가는 순서 · ${fallback.join(" → ")}` : "사용 가능한 CLI가 없을 때 연결된 하위 단계가 없습니다."}
+          </p>}
+        </div>
 
-      <div className="flex items-center gap-3">
-        <Button size="sm" onClick={save} disabled={!dirty || saving}>
-          {saving ? "저장 중…" : "저장"}
-        </Button>
-        {dirty ? (
-          <span className="text-xs text-muted-foreground">저장하지 않은 변경이 있습니다</span>
-        ) : null}
+        {shown.length ? (
+          <ol className="grid gap-2">
+            {shown.map(({ row, index }, position) => (
+              <li key={index}>
+                <RouteRow row={row} position={position} config={draft} usage={usage}
+                  agents={auto && !row.tier ? draft.agents : draft.agents.filter((agent) =>
+                    !rows.some((other, otherIndex) => otherIndex !== index && other.tier === row.tier && other.agent === agent))}
+                  tiers={tiers.filter((name) => !rows.some((other, otherIndex) => otherIndex !== index && other.tier === name && other.agent === row.agent))}
+                  onChange={(next) => replace(index, next)}
+                  onUp={position > 0 ? () => move(index, shown[position - 1].index) : undefined}
+                  onDown={position + 1 < shown.length ? () => move(index, shown[position + 1].index) : undefined}
+                  onRemove={rows.length > 1 ? () => updateRows(rows.filter((_, i) => i !== index)) : undefined} />
+              </li>
+            ))}
+          </ol>
+        ) : <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">이 단계에 연결된 CLI가 없습니다.</p>}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" disabled={!availableAgents.length} onClick={() => {
+            const agent = availableAgents.find((name) => !draft.disabled_agents?.includes(name)) ?? availableAgents[0];
+            updateRows([...rows, { agent, tier: auto ? "" : tier, model: "", effort: "", window: "", utilization: null }]);
+          }}><PlusIcon /> CLI 추가</Button>
+          {!auto && unassigned.length > 0 && (
+            <Select value={null} onValueChange={(value) => {
+              const entry = unassigned.find(({ index }) => String(index) === value);
+              if (entry) replace(entry.index, { ...entry.row, tier });
+            }}>
+              <SelectTrigger aria-label="기존 CLI 규칙 연결" className="max-w-full"><SelectValue placeholder="기존 CLI 규칙 연결" /></SelectTrigger>
+              <SelectContent>
+                {unassigned.map(({ row, index }) => <SelectItem key={index} value={String(index)}>
+                  {agentLabel(row.agent)} · {row.model || "기본 모델"}
+                </SelectItem>)}
+              </SelectContent>
+            </Select>
+          )}
+        </div>
+      </fieldset>
+      <div className="flex items-center justify-between gap-2">
+        <p role="status" className="text-sm text-muted-foreground">{dirty ? "저장하지 않은 변경사항이 있습니다." : saved ? "저장됨 · 다음 요청부터 적용됩니다." : ""}</p>
+        {dirty && <Button variant="ghost" size="sm" disabled={saving} onClick={() => {
+          setDraft(config);
+          setSelectedTier(undefined);
+          setError("");
+          setSaved(false);
+        }}>변경 취소</Button>}
       </div>
-    </div>
+    </section>
   );
 }
 
-function Ladder({
-  rungs,
-  vocabulary,
-  usage,
-  onChange,
-}: {
-  rungs: Rung[];
-  vocabulary: Vocabulary;
+function RouteRow({ row, position, config, usage, agents, tiers, onChange, onUp, onDown, onRemove }: {
+  row: RoutingRung;
+  position: number;
+  config: RoutingConfig;
   usage: Usage;
-  onChange: (rungs: Rung[]) => void;
+  agents: string[];
+  tiers: string[];
+  onChange: (row: RoutingRung) => void;
+  onUp?: () => void;
+  onDown?: () => void;
+  onRemove?: () => void;
 }) {
-  const active = useMemo(
-    () => activeIndex(rungs, usage, vocabulary.disabledAgents ?? []),
-    [rungs, usage, vocabulary.disabledAgents]
-  );
-  // Which rung is currently typing a model name by hand.
-  const [customAt, setCustomAt] = useState<number | null>(null);
-
-  const replace = (index: number, rung: Rung) =>
-    onChange(rungs.map((item, position) => (position === index ? rung : item)));
-
-  const move = (index: number, by: number) => {
-    const target = index + by;
-    if (target < 0 || target >= rungs.length) return;
-    const next = [...rungs];
-    [next[index], next[target]] = [next[target], next[index]];
-    onChange(next);
-  };
+  const [customModel, setCustomModel] = useState(false);
+  const agentWindows = config.windows.filter((window) => config.windows_by_agent?.[row.agent]?.includes(window.key) ?? true);
+  const models = config.models?.[row.agent] ?? [];
+  const efforts = config.efforts[row.agent] ?? [];
+  const disabled = config.disabled_agents?.includes(row.agent);
+  const used = windowUtilization(row, usage);
+  const percent = used === null ? null : Math.round(used * 100);
+  const threshold = row.utilization == null ? null : Math.round(row.utilization * 100);
+  const over = used !== null && row.utilization !== null && used >= row.utilization;
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-col">
-        {rungs.map((rung, index) => {
-          const last = index === rungs.length - 1;
-          const Icon = AGENT_ICON[rung.agent];
-          const efforts = vocabulary.efforts[rung.agent] ?? [];
-          const models = vocabulary.models[rung.agent] ?? [];
-          // A name the catalog does not carry is edited as text, so it is not
-          // quietly replaced by whatever the dropdown lands on.
-          const custom = customAt === index || (!!rung.model && !models.includes(rung.model));
-          // A CLI with no usage window cannot carry a threshold: OpenCode
-          // publishes no quota API, so there is no figure to compare against.
-          const agentWindows =
-            vocabulary.windowsByAgent[rung.agent] ?? vocabulary.windows.map((w) => w.key);
-          const used = rung.window ? spent(usage, rung.agent, rung.window) : null;
-          const threshold = rung.utilization;
-          const over = used !== null && threshold !== null && used >= threshold;
-
-          return (
-            <div key={index} className="flex gap-3">
-              {/* The rail: what makes this a ladder rather than a list. */}
-              <div className="flex w-6 shrink-0 flex-col items-center">
-                <span
-                  className={cn(
-                    "flex size-6 items-center justify-center rounded-full border text-[11px] tabular-nums",
-                    index === active
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border text-muted-foreground"
-                  )}
-                >
-                  {index + 1}
-                </span>
-                {!last ? <span className="w-px flex-1 bg-border" /> : null}
-              </div>
-
-              <div
-                className={cn(
-                  "mb-3 flex min-w-0 flex-1 flex-col gap-3 rounded-lg border p-3",
-                  index === active ? "border-primary/60 bg-muted/40" : "border-border"
-                )}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  {Icon ? <Icon className="size-4 shrink-0" /> : null}
-                  <span className="text-sm font-medium">
-                    {AGENT_LABELS[rung.agent as keyof typeof AGENT_LABELS] ?? rung.agent}
-                  </span>
-                  {rung.model ? (
-                    <span className="font-mono text-xs text-muted-foreground">{rung.model}</span>
-                  ) : null}
-                  {(vocabulary.disabledAgents ?? []).includes(rung.agent) ? (
-                    // The rule is kept, the router just skips it: saying so
-                    // here is the difference between "spent" and "off".
-                    <Badge variant="outline">설정에서 꺼둔 CLI · 건너뜁니다</Badge>
-                  ) : index === active ? (
-                    <Badge variant="secondary">지금 이 단계가 답합니다</Badge>
-                  ) : null}
-                  {last ? <Badge variant="outline">마지막</Badge> : null}
-
-                  <div className="ml-auto flex items-center gap-1">
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="한 단계 위로"
-                      disabled={index === 0}
-                      onClick={() => move(index, -1)}
-                    >
-                      <ArrowUpIcon />
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="한 단계 아래로"
-                      disabled={last}
-                      onClick={() => move(index, 1)}
-                    >
-                      <ArrowDownIcon />
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="이 단계 삭제"
-                      disabled={rungs.length === 1}
-                      onClick={() => onChange(rungs.filter((_, position) => position !== index))}
-                    >
-                      <XIcon />
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <Field>
-                    <FieldLabel>CLI</FieldLabel>
-                    <Select
-                      value={rung.agent}
-                      onValueChange={(value) =>
-                        // Effort vocabularies differ per CLI, so a level the new
-                        // agent does not have is dropped rather than carried over
-                        // to be rejected on save.
-                        replace(index, {
-                          ...rung,
-                          agent: String(value),
-                          effort: (vocabulary.efforts[String(value)] ?? []).includes(rung.effort)
-                            ? rung.effort
-                            : "",
-                        })
-                      }
-                    >
-                      <SelectTrigger aria-label={`${index + 1}단계 CLI`}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {vocabulary.agents.map((agent) => (
-                            <SelectItem key={agent} value={agent}>
-                              {AGENT_LABELS[agent as keyof typeof AGENT_LABELS] ?? agent}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-
-                  <Field>
-                    <FieldLabel>모델</FieldLabel>
-                    {/* A picker, because a model name is something the CLI
-                        either knows or rejects a turn later. CUSTOM keeps the
-                        text box for a name this build has not heard of. */}
-                    {custom ? (
-                      <Input
-                        autoFocus
-                        aria-label={`${index + 1}단계 모델 이름`}
-                        value={rung.model}
-                        placeholder="opus"
-                        className="font-mono"
-                        onChange={(event) => replace(index, { ...rung, model: event.target.value })}
-                        onBlur={() => {
-                          if (!rung.model.trim()) setCustomAt(null);
-                        }}
-                      />
-                    ) : models.length > MODEL_PICKER_THRESHOLD ? (
-                      // OpenCode's list is dozens of `provider/model` names, so
-                      // this rung searches instead of scrolling.
-                      <ModelPicker
-                        label={`${index + 1}단계 모델`}
-                        value={rung.model}
-                        models={models}
-                        onChange={(model) => replace(index, { ...rung, model })}
-                        onCustom={() => setCustomAt(index)}
-                      />
-                    ) : (
-                      <Select
-                        value={rung.model || NONE}
-                        onValueChange={(value) => {
-                          if (value === CUSTOM) {
-                            setCustomAt(index);
-                            return;
-                          }
-                          replace(index, { ...rung, model: value === NONE ? "" : String(value) });
-                        }}
-                      >
-                        <SelectTrigger className="font-mono" aria-label={`${index + 1}단계 모델`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            <SelectItem value={NONE}>CLI 기본값</SelectItem>
-                            {models.map((name) => (
-                              <SelectItem key={name} value={name} className="font-mono">
-                                {name}
-                              </SelectItem>
-                            ))}
-                            <SelectItem value={CUSTOM}>직접 입력…</SelectItem>
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </Field>
-
-                  <Field>
-                    <FieldLabel>사고 강도</FieldLabel>
-                    <Select
-                      value={rung.effort || NONE}
-                      onValueChange={(value) =>
-                        replace(index, { ...rung, effort: value === NONE ? "" : String(value) })
-                      }
-                    >
-                      <SelectTrigger aria-label={`${index + 1}단계 사고 강도`}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          <SelectItem value={NONE}>CLI 기본값</SelectItem>
-                          {efforts.map((level) => (
-                            <SelectItem key={level} value={level}>
-                              {level}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                </div>
-
-                {/* The condition as a sentence, because that is how the rule
-                    reads: leave this rung when the window passes the mark. */}
-                {last ? (
-                  <p className="text-xs text-muted-foreground">
-                    마지막 단계에는 한도가 없습니다. 앞 단계가 모두 소진되면 여기로 떨어집니다.
-                  </p>
-                ) : agentWindows.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    이 CLI는 한도 API가 없어 사용률을 읽을 수 없습니다. 조건을 걸 수 없으니
-                    마지막 단계로 두세요 — 앞 단계가 모두 소진되면 여기로 떨어집니다.
-                  </p>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    <div className="flex flex-wrap items-center gap-2 text-sm">
-                      <Select
-                        value={rung.window || NONE}
-                        onValueChange={(value) =>
-                          replace(index, {
-                            ...rung,
-                            window: value === NONE ? "" : String(value),
-                            // A threshold without a window is not a rung the
-                            // router can read, so the two move together.
-                            utilization: value === NONE ? null : (rung.utilization ?? 0.5),
-                          })
-                        }
-                      >
-                        <SelectTrigger size="sm" className="w-28" aria-label={`${index + 1}단계 사용량 창`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            <SelectItem value={NONE}>한도 없음</SelectItem>
-                            {vocabulary.windows
-                              .filter((window) =>
-                                (vocabulary.windowsByAgent[rung.agent] ?? [window.key]).includes(
-                                  window.key
-                                )
-                              )
-                              .map((window) => (
-                                <SelectItem key={window.key} value={window.key}>
-                                  {window.label}
-                                </SelectItem>
-                              ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                      <span className="text-muted-foreground">창이</span>
-                      <Input
-                        type="number"
-                        aria-label={`${index + 1}단계에서 다음 단계로 넘어갈 사용률 (%)`}
-                        min={0}
-                        max={100}
-                        step={5}
-                        disabled={!rung.window}
-                        className="w-20 text-right tabular-nums"
-                        value={threshold === null ? "" : Math.round(threshold * 100)}
-                        onChange={(event) => {
-                          const percent = Number(event.target.value);
-                          replace(index, {
-                            ...rung,
-                            utilization: Number.isFinite(percent)
-                              ? Math.min(Math.max(percent, 0), 100) / 100
-                              : null,
-                          });
-                        }}
-                      />
-                      <span className="text-muted-foreground">% 를 넘으면 다음 단계로</span>
-                    </div>
-
-                    {rung.window ? (
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <div className="flex cursor-default items-center gap-2">
-                              <span className="relative h-1.5 w-full max-w-72 overflow-hidden rounded-full bg-muted">
-                                <span
-                                  className={cn(
-                                    "block h-full rounded-full",
-                                    over ? "bg-destructive" : "bg-primary/60"
-                                  )}
-                                  style={{ width: `${Math.round((used ?? 0) * 100)}%` }}
-                                />
-                                {threshold !== null ? (
-                                  <span
-                                    className="absolute top-0 h-full w-px bg-foreground/70"
-                                    style={{ left: `${Math.round(threshold * 100)}%` }}
-                                  />
-                                ) : null}
-                              </span>
-                              <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                                {used === null ? "측정 전" : `${Math.round(used * 100)}%`}
-                              </span>
-                            </div>
-                          }
-                        />
-                        <TooltipContent>
-                          {over
-                            ? "지금은 한도를 넘어 다음 단계로 넘어갑니다"
-                            : "지금은 한도 안이라 이 단계가 쓰입니다"}
-                        </TooltipContent>
-                      </Tooltip>
-                    ) : null}
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })}
+    <details className="group rounded-lg border bg-background">
+      <summary className="flex min-h-14 cursor-pointer list-none items-center gap-2 px-3 py-2 [&::-webkit-details-marker]:hidden">
+        <div className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">{position + 1}. {agentLabel(row.agent)} · {row.model || "기본 모델"}</span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {[row.tier, row.effort, row.window && threshold !== null
+              ? `${agentWindows.find((window) => window.key === row.window)?.label ?? row.window} · ${percent === null ? "측정 전" : `${percent}% 사용`} / ${threshold}% 전환`
+              : "사용량 조건 없음"].filter(Boolean).join(" · ")}
+          </span>
+        </div>
+        {disabled ? <Badge variant="outline">꺼짐</Badge> : over ? <Badge variant="secondary">한도 도달</Badge> : null}
+        <ChevronDownIcon className="size-4 shrink-0 group-open:rotate-180" aria-hidden="true" />
+      </summary>
+      <div className="grid min-w-0 gap-3 border-t p-3 sm:grid-cols-2">
+        <Field>
+          <FieldLabel>CLI</FieldLabel>
+          <Select value={row.agent} onValueChange={(agent) => {
+            if (!agent || agent === row.agent) return;
+            setCustomModel(false);
+            onChange({ ...row, agent, model: "", effort: "", window: "", utilization: null });
+          }}>
+            <SelectTrigger aria-label="CLI"><SelectValue>{agentLabel(row.agent)}</SelectValue></SelectTrigger>
+            <SelectContent>{agents.map((agent) => <SelectItem key={agent} value={agent}>
+              {agentLabel(agent)}{config.disabled_agents?.includes(agent) ? " · 꺼짐" : ""}
+            </SelectItem>)}</SelectContent>
+          </Select>
+        </Field>
+        <Field>
+          <FieldLabel>모델</FieldLabel>
+          {customModel || (row.model && !models.includes(row.model)) ? (
+            <Input autoFocus={customModel} aria-label="모델 이름" placeholder="CLI 기본값" value={row.model}
+              onChange={(event) => onChange({ ...row, model: event.target.value })}
+              onBlur={() => { if (!row.model.trim()) setCustomModel(false); }} />
+          ) : models.length > MODEL_PICKER_THRESHOLD ? (
+            <ModelPicker label="모델" value={row.model} models={models}
+              onChange={(model) => onChange({ ...row, model })} onCustom={() => setCustomModel(true)} />
+          ) : (
+            <Select value={row.model || DEFAULT} onValueChange={(value) => {
+              if (value === CUSTOM) setCustomModel(true);
+              else if (value) onChange({ ...row, model: value === DEFAULT ? "" : value });
+            }}>
+              <SelectTrigger aria-label="모델"><SelectValue>{row.model || "CLI 기본값"}</SelectValue></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEFAULT}>CLI 기본값</SelectItem>
+                {models.map((model) => <SelectItem key={model} value={model}>{model}</SelectItem>)}
+                <SelectItem value={CUSTOM}>직접 입력…</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+        </Field>
+        <Field>
+          <FieldLabel>연결된 단계</FieldLabel>
+          <Select value={row.tier ? `tier:${row.tier}` : DEFAULT} onValueChange={(value) => {
+            if (value) onChange({ ...row, tier: value === DEFAULT ? "" : value.slice(5) });
+          }}>
+            <SelectTrigger aria-label="연결된 단계"><SelectValue>{row.tier || "기본 자동에서만 사용"}</SelectValue></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT}>기본 자동에서만 사용</SelectItem>
+              {tiers.map((tier) => <SelectItem key={tier} value={`tier:${tier}`}>{tier}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>
+        {efforts.length > 0 && <Field>
+          <FieldLabel>모델 사고 강도</FieldLabel>
+          <Select value={row.effort || DEFAULT} onValueChange={(value) => {
+            if (value) onChange({ ...row, effort: value === DEFAULT ? "" : value });
+          }}>
+            <SelectTrigger aria-label="모델 사고 강도"><SelectValue>{row.effort || "CLI 기본값"}</SelectValue></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={DEFAULT}>CLI 기본값</SelectItem>
+              {efforts.map((effort) => <SelectItem key={effort} value={effort}>{effort}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>}
+        {(agentWindows.length > 0 || row.window) && <>
+          <Field>
+            <FieldLabel>사용량 기간</FieldLabel>
+            <Select value={row.window || DEFAULT} onValueChange={(value) => {
+              if (value) onChange({ ...row, window: value === DEFAULT ? "" : value,
+                utilization: value === DEFAULT ? null : row.utilization ?? 0.8 });
+            }}>
+              <SelectTrigger aria-label="사용량 기간"><SelectValue>{agentWindows.find((window) => window.key === row.window)?.label ?? (row.window || "조건 없음")}</SelectValue></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEFAULT}>조건 없음</SelectItem>
+                {agentWindows.map((window) => <SelectItem key={window.key} value={window.key}>{window.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </Field>
+          {!!row.window && <Field>
+            <FieldLabel>다음 CLI로 전환할 사용률 (%)</FieldLabel>
+            <Input type="number" min={0} max={100} value={threshold ?? ""} aria-label="전환할 사용률 (%)"
+              onChange={(event) => onChange({ ...row, utilization: event.target.value === "" ? null : Math.max(0, Math.min(100, event.target.valueAsNumber)) / 100 })}
+              onBlur={() => { if (row.utilization === null) onChange({ ...row, window: "" }); }} />
+          </Field>}
+        </>}
+        <div className="flex flex-wrap gap-1 sm:col-span-2">
+          <Button size="sm" variant="ghost" disabled={!onUp} onClick={onUp}><ArrowUpIcon /> 위로</Button>
+          <Button size="sm" variant="ghost" disabled={!onDown} onClick={onDown}><ArrowDownIcon /> 아래로</Button>
+          <Button size="sm" variant="ghost" disabled={!onRemove} onClick={onRemove} className="ml-auto text-destructive"><XIcon /> 삭제</Button>
+        </div>
       </div>
-
-      <div className="flex items-center gap-3 pl-9">
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() =>
-            onChange([
-              ...rungs,
-              { agent: vocabulary.agents[0] ?? "codex", model: "", effort: "", window: "", utilization: null },
-            ])
-          }
-        >
-          <PlusIcon data-icon="inline-start" />
-          단계 추가
-        </Button>
-        <FieldDescription>
-          새 단계는 맨 아래에 붙습니다. 화살표로 순서를 바꾸세요.
-        </FieldDescription>
-      </div>
-    </div>
+    </details>
   );
 }

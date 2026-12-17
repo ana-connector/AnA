@@ -77,9 +77,14 @@ class Rung:
     agent: str
     # Only meaningful for the Claude CLI: "pro" (subscription) or "api".
     auth_mode: Optional[str] = None
+    model: Optional[str] = None
+    effort: Optional[str] = None
+    tier: str = ""
 
     @property
     def label(self) -> str:
+        if self.tier:
+            return f"{self.tier} · {self.agent}/{self.model or 'default'}/{self.effort or 'default'}"
         return f"{self.agent}/{self.auth_mode}" if self.auth_mode else self.agent
 
 

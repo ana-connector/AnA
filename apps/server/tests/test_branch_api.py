@@ -129,16 +129,21 @@ def test_branch_capability_is_true_for_a_repository(client, project_in_repo):
     assert body == {"can_branch": True, "reason": ""}
 
 
-def test_uncommitted_project_files_are_not_silently_left_out_of_a_branch(client, project_in_repo):
+def test_uncommitted_project_files_are_committed_into_the_new_branch(client, project_in_repo):
     project_id, folder = project_in_repo
     (folder / "draft.txt").write_text("current project work\n", encoding="utf-8")
 
     capability = client.get(f"/workspaces/{project_id}/branch-capability").json()
-    assert capability["can_branch"] is False
-    assert "커밋" in capability["reason"]
+    assert capability == {"can_branch": True, "reason": ""}
     response = client.post(f"/workspaces/{project_id}/branches", json={"name": "new"})
-    assert response.status_code == 422
-    assert not (folder / ".ana" / "branches" / "new").exists()
+    assert response.status_code == 200
+    branch_path = Path(response.json()["path"])
+
+    assert branch_path.is_relative_to(folder / ".ana" / "branches")
+    assert (branch_path / "draft.txt").read_text(encoding="utf-8") == "current project work\n"
+    assert _git("status", "--porcelain", cwd=folder) == ""
+    assert _git("status", "--porcelain", cwd=branch_path) == ""
+    assert "ANA:" in _git("log", "-1", "--format=%s", cwd=folder)
 
 
 def test_merge_endpoint_brings_the_work_in(client, project_in_repo):

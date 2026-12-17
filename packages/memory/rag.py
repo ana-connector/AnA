@@ -18,7 +18,7 @@ async def store_turn(
     cost_usd: Optional[float],
     agent: str = "claude",
     meta: Optional[dict] = None,
-) -> None:
+) -> int:
     # Off the event loop: the embedding is ONNX inference, hundreds of
     # milliseconds of pure CPU, and running it inline stops the server dead —
     # every socket, every gate decision, and the connection pool's own
@@ -27,17 +27,20 @@ async def store_turn(
     # the turn that had just been answered.
     embedding = await asyncio.to_thread(embedding_model.embed_one, f"{prompt}\n{response}")
     async with pool.connection() as conn:
-        await conn.execute(
+        cursor = await conn.execute(
             """
             INSERT INTO turns
                 (thread_id, session_id, prompt, response, cost_usd, embedding, agent, meta)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+            RETURNING id
             """,
             (
                 thread_id, session_id, prompt, response, cost_usd, embedding, agent,
                 json.dumps(meta or {}, ensure_ascii=False),
             ),
         )
+        row = await cursor.fetchone()
+        return row[0]
 
 
 async def thread_history(
@@ -175,36 +178,6 @@ async def list_threads(pool: AsyncConnectionPool, *, limit: int = 50) -> list[di
             "last_agent": r[4],
         }
         for r in rows
-    ]
-
-
-async def recent_turns(
-    pool: AsyncConnectionPool,
-    *,
-    thread_id: str,
-    limit: int = 4,
-) -> list[dict]:
-    """Returns the newest `limit` turns of one thread, oldest-first, for
-    building an agent handoff brief (packages/orchestrator/handoff.py).
-
-    This is deliberately *not* the similarity search above: a handoff needs
-    what just happened in this conversation regardless of how semantically
-    close it is to the new prompt, which is exactly what the relevance
-    threshold in search_similar_turns filters out."""
-    async with pool.connection() as conn:
-        cur = await conn.execute(
-            """
-            SELECT prompt, response, agent
-            FROM turns
-            WHERE thread_id = %s
-            ORDER BY created_at DESC, id DESC
-            LIMIT %s
-            """,
-            (thread_id, limit),
-        )
-        rows = await cur.fetchall()
-    return [
-        {"prompt": r[0], "response": r[1], "agent": r[2]} for r in reversed(rows)
     ]
 
 

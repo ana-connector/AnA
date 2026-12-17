@@ -99,7 +99,7 @@ class TurnRunner:
         self.client_id = ""
         self.task_states: dict[tuple[str, str], tuple] = {}
 
-        self.queue: "asyncio.Queue[tuple[str, str, bool, str, float, bool]]" = asyncio.Queue()
+        self.queue: "asyncio.Queue[tuple[str, str, bool, str, float, bool, str]]" = asyncio.Queue()
         self._accepted_ids: set[str] = set()
         self._accepted_order: deque[str] = deque(maxlen=1024)
         self.buffer: list[dict] = []
@@ -237,7 +237,8 @@ class TurnRunner:
 
     # --- turns ------------------------------------------------------------
 
-    async def submit(self, prompt: str, agent: str, plan_mode: bool, client_id: str = "", *, internal: bool = False) -> bool:
+    async def submit(self, prompt: str, agent: str, plan_mode: bool, client_id: str = "", *,
+                     internal: bool = False, tier: str = "") -> bool:
         """Queues a turn. Queued rather than run inline, so concurrent messages
         are processed in order instead of interrupting the turn in flight."""
         if client_id in self._accepted_ids:
@@ -254,14 +255,14 @@ class TurnRunner:
         # prompt was sent still shows the time it was sent, not the time it
         # happened to reconnect.
         self._idle_since = None
-        await self.queue.put((prompt, agent, plan_mode, client_id or uuid.uuid4().hex, time.time(), internal))
+        await self.queue.put((prompt, agent, plan_mode, client_id or uuid.uuid4().hex, time.time(), internal, tier))
         await self.broadcast_queue()
         return True
 
     def queue_frame(self) -> dict:
         return {"type": "queue", "items": [
             {"text": prompt, "agent": agent, "client_id": ident, "started_at": started}
-            for prompt, agent, _plan, ident, started, internal in self.queue._queue if not internal
+            for prompt, agent, _plan, ident, started, internal, _tier in self.queue._queue if not internal
         ]}
 
     async def broadcast_queue(self) -> None:
@@ -357,9 +358,10 @@ class TurnRunner:
     async def _relay(self) -> None:
         try:
             while not self.closed:
-                prompt, agent, plan_mode, ident, started, internal = await self.queue.get()
+                prompt, agent, plan_mode, ident, started, internal, tier = await self.queue.get()
                 self.client_id = ident
-                self.config["configurable"].update(client_id=ident, internal_turn=internal)
+                self.config["configurable"].update(client_id=ident, internal_turn=internal, tier=tier)
+                self.gate_session.reporting_delegations = internal
                 # Each turn is its own task so a cancel can stop that one turn
                 # without killing the relay.
                 started_event = asyncio.Event()
@@ -415,6 +417,7 @@ class TurnRunner:
                         self.current_turn_task.cancel()
                     self.current_turn_task = None
                     self.current_turn_agent = None
+                    self.gate_session.reporting_delegations = False
                     if not self.busy and not self.sinks:
                         self._idle_since = time.monotonic()
                 # A cancel aimed at the relay itself (close()) arrives while it

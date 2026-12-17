@@ -1,4 +1,4 @@
-"""MCP tool that lets a lead run one task through ANA's worker ladder."""
+"""MCP tool that lets a lead run one task through ANA's shared routing table."""
 import json
 import os
 import sys
@@ -8,9 +8,9 @@ TOOL_NAME = "run_task"
 TOOL = {
     "name": TOOL_NAME,
     "description": (
-        "Run one delegated task with ANA's worker routing. Use this for tasks "
-        "that need a worker-only MCP server, or whenever the worker model "
-        "ladder should choose the sub-agent. Start with a short Korean title "
+        "Run one delegated task using the shared routing table. The default "
+        "is the same tier and model as the lead. Use the optional tier to override it. "
+        "Start with a short Korean title "
         "and a self-contained English prompt. The call returns a task_id "
         "immediately. Continue serving the user; ANA will send the completion "
         "report as a new turn. Use task_id only to inspect the same task."
@@ -22,6 +22,7 @@ TOOL = {
             "prompt": {"type": "string", "description": "Self-contained worker instruction"},
             "name": {"type": "string", "description": "Optional human-readable name for the persistent task branch; defaults to title"},
             "branch": {"type": "string", "description": "Optional exact Git branch name; Git validates it and an existing name is rejected"},
+            "tier": {"type": "string", "description": "Optional exact configured routing tier name for this task"},
             "task_id": {"type": "string", "description": "ID returned while running; resumes waiting for that same task"},
         },
         "required": [],
@@ -52,13 +53,14 @@ def _call(arguments: dict) -> dict:
     task_id = str(arguments.get("task_id") or "").strip()
     name = str(arguments.get("name") or "").strip()
     branch = str(arguments.get("branch") or "").strip()
+    tier = str(arguments.get("tier") or "").strip()
     if not task_id and (not title or not prompt):
         return {"content": [{"type": "text", "text": "title and prompt, or task_id, are required"}], "isError": True}
     request = urllib.request.Request(
         (os.environ.get("ANA_GATE_URL") or "http://127.0.0.1:8000").rstrip("/")
         + "/gate/delegate",
         data=json.dumps({"title": title, "prompt": prompt, "task_id": task_id,
-                         "name": name, "branch": branch}).encode("utf-8"),
+                         "name": name, "branch": branch, **({"tier": tier} if tier else {})}).encode("utf-8"),
         headers={
             "content-type": "application/json",
             "x-ana-gate-token": os.environ.get("ANA_GATE_TOKEN", ""),

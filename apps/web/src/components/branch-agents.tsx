@@ -44,7 +44,7 @@ export function BranchAgents({ workspaceId, reloadKey }: { workspaceId: string; 
   ));
   return <div className="ml-7 border-l pl-2 pb-1" aria-label="브랜치 에이전트">
     <button type="button" onClick={() => open(`/${encodeURIComponent(workspaceId)}`)} className="flex h-7 w-full items-center gap-1.5 rounded px-2 text-left text-[11px] text-sidebar-foreground/80 hover:bg-sidebar-accent">
-      <BotIcon className="size-3 shrink-0" /><span>대장 에이전트</span>
+      <BotIcon className="size-3 shrink-0" /><span>브랜치 대화</span>
       {leadRunning && <CircleIcon className="ml-auto size-2.5 fill-emerald-500 text-emerald-500" />}
     </button>
     {tasks.map((task) => <button key={`live-${liveStartedAt}-${task.id}`} type="button" onClick={() => openSubagent(agentHref(workspaceId, task.id, undefined, liveStartedAt), { title: task.title, detail: task.agent })}

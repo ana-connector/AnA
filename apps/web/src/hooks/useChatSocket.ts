@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AGENTS, type Agent } from "@/components/ui/agent-toggle";
-import { fetchThreadHistory, type HistoryTurn, wsBase } from "@/lib/api";
+import { fetchThreadHistory, type ConversationContext, type HistoryTurn, wsBase } from "@/lib/api";
 import { newId } from "@/lib/ids";
 import { withQuery } from "@/lib/urls";
 
@@ -11,6 +11,7 @@ export type ChatEvent =
   // the full session_id/is_error/agent payload for non-"text" events — a
   // "text" chunk (a content delta appended as-is) is always just {type, text}.
   | { type: "text"; text: string }
+  | { type: "context"; context: ConversationContext }
   | {
       type:
         | "result"
@@ -42,6 +43,7 @@ export type ChatEvent =
       workspace_id?: string;
       workspace_name?: string;
       preferred_agent?: string;
+      worker_branch?: boolean;
       internal?: boolean;
       from_rung?: string;
       to_rung?: string;
@@ -436,15 +438,17 @@ export function useChatSocket(initialThreadId: string) {
   // The directory this conversation works in, and which conversation it is.
   // Both come from the server's first frame.
   const [workspace, setWorkspace] = useState<string | null>(null);
+  const [conversationContext, setConversationContext] = useState<ConversationContext | null>(null);
   const [threadId, setThreadId] = useState<string | null>(null);
   // A workspace owns exactly one conversation, so its name is the name of the
   // conversation too.
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const [preferredAgent, setPreferredAgent] = useState<Agent | "auto">("auto");
+  const [workerBranch, setWorkerBranch] = useState(false);
 
   const socketRef = useRef<WebSocket | null>(null);
   const pendingAckRef = useRef<{ id: string; resolve: (accepted: boolean) => void; onAccepted: () => void } | null>(null);
-  const retryPromptRef = useRef<{ id: string; text: string; agent: Agent | "auto" } | null>(null);
+  const retryPromptRef = useRef<{ id: string; text: string; agent: Agent | "auto"; tier: string } | null>(null);
   // Total number of messages appended so far, kept in sync by hand next to
   // every setMessages call that appends one. React state (`messages`) can't
   // serve this purpose here: it's only guaranteed current after a render,
@@ -504,7 +508,7 @@ export function useChatSocket(initialThreadId: string) {
       if (openingThreadId) {
         setLoadingHistory(true);
         try {
-          const { turns, totals, hasMore, oldestId } = await fetchThreadHistory(
+          const { turns, totals, hasMore, oldestId, context } = await fetchThreadHistory(
             openingThreadId,
             { limit: HISTORY_PAGE_TURNS }
           );
@@ -517,6 +521,7 @@ export function useChatSocket(initialThreadId: string) {
             || (turn.meta?.subagents ?? []).some((task) => UNPRICED_AGENTS.has(task.agent ?? ""))
           ));
           const restored = messagesFromTurns(turns);
+          setConversationContext(context);
           setOlderCursor(oldestId);
           setHasOlderTurns(hasMore);
           messageCountRef.current = restored.length;
@@ -574,6 +579,10 @@ export function useChatSocket(initialThreadId: string) {
       // while this browser was elsewhere has to be processed exactly like one
       // arriving now, or the two paths drift.
       const handleEvent = (event: ChatEvent) => {
+        if (event.type === "context") {
+          setConversationContext(event.context);
+          return;
+        }
         if (event.type === "prompt_ack") {
           const pending = pendingAckRef.current;
           if (pending && pending.id === event.client_id) {
@@ -645,6 +654,7 @@ export function useChatSocket(initialThreadId: string) {
           if (event.workspace) setWorkspace(event.workspace);
           if (event.workspace_name) setWorkspaceName(event.workspace_name);
           if (event.preferred_agent && isAgentName(event.preferred_agent)) setPreferredAgent(event.preferred_agent);
+          setWorkerBranch(event.worker_branch === true);
           if (typeof event.server_now === "number") {
             serverOffsetRef.current = Date.now() - event.server_now * 1000;
           }
@@ -1066,6 +1076,30 @@ export function useChatSocket(initialThreadId: string) {
               };
               return next;
             });
+          } else if (event.text || finishedPlan) {
+            // A worker branch streams as a subagent record rather than a lead
+            // reply, so no agent message existed yet. Materialize the finished
+            // record so the branch does not go blank when the live plan clears.
+            const blocks: MessageBlock[] = (finishedPlan?.tasks ?? []).flatMap((task) =>
+              task.blocks?.length
+                ? task.blocks
+                : (task.tools ?? []).map((tool) => ({ kind: "tool" as const, tool }))
+            );
+            const text = event.text ?? finishedPlan?.tasks.map((task) => task.output ?? "").join("\n\n") ?? "";
+            if (text && !blocks.some((block) => block.kind === "text" && block.text.includes(text))) {
+              blocks.push({ kind: "text", text });
+            }
+            if (blocks.length === 0 && text) blocks.push({ kind: "text", text });
+            messageCountRef.current += 1;
+            setMessages((prev) => [...prev, {
+              role: "agent",
+              text,
+              agent: event.agent ?? pendingAgentRef.current,
+              model: modelsRef.current[event.agent ?? pendingAgentRef.current],
+              blocks,
+              plan: finishedPlan ?? undefined,
+              at: Date.now(),
+            }]);
           }
           planRef.current = null;
           setPlan(null);
@@ -1098,15 +1132,15 @@ export function useChatSocket(initialThreadId: string) {
   }, [initialThreadId]);
 
   const sendMessage = useCallback(
-    (text: string, agent: Agent | "auto"): Promise<boolean> => {
+    (text: string, agent: Agent | "auto", tier = ""): Promise<boolean> => {
       const socket = socketRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN || pendingAckRef.current) return Promise.resolve(false);
       const previous = retryPromptRef.current;
-      const retrying = previous?.text === text && previous.agent === agent;
+      const retrying = previous?.text === text && previous.agent === agent && previous.tier === tier;
       const id = retrying ? previous.id : newId();
-      retryPromptRef.current = { id, text, agent };
+      retryPromptRef.current = { id, text, agent, tier };
       try {
-        socket.send(JSON.stringify({ prompt: text, agent, client_id: id }));
+        socket.send(JSON.stringify({ prompt: text, agent, tier, client_id: id }));
       } catch {
         return Promise.resolve(false);
       }
@@ -1212,6 +1246,8 @@ export function useChatSocket(initialThreadId: string) {
     workspace,
     workspaceName,
     preferredAgent,
+    workerBranch,
+    conversationContext,
     threadId,
     approvals,
     questions,

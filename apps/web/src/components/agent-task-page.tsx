@@ -98,7 +98,7 @@ export default function AgentTaskPage({ sessionId, taskId, turnId: selectedTurnI
     <PageShell title={task?.title ?? "서브에이전트"}>
       <div className="flex flex-col gap-5">
         <div className="flex items-center gap-3">
-          <Button variant="outline" size="sm" onClick={() => open(`/${encodeURIComponent(sessionId)}`)}>대장 대화</Button>
+          <Button variant="outline" size="sm" onClick={() => open(`/${encodeURIComponent(sessionId)}`)}>원래 대화</Button>
           <h1 className="font-heading text-xl font-semibold">{task?.title ?? "서브에이전트"}</h1>
         </div>
         {loading && <p className="text-sm text-muted-foreground">작업을 불러오는 중…</p>}
@@ -110,7 +110,7 @@ export default function AgentTaskPage({ sessionId, taskId, turnId: selectedTurnI
             <Badge variant="secondary">{task.status === "running" ? "실행 중" : task.status === "done" ? "완료" : task.status}</Badge>
             {task.scope && <Badge variant="outline">{task.scope.mode === "read" ? "읽기 전용" : "쓰기 가능"}{task.scope.paths?.length ? ` · ${task.scope.paths.join(", ")}` : ""}</Badge>}
           </div>
-          {task.prompt && <section className="rounded-md border p-4"><div className="mb-2 text-xs text-muted-foreground">대장 에이전트의 지시</div><p className="whitespace-pre-wrap text-sm">{task.prompt}</p></section>}
+          {task.prompt && <section className="rounded-md border p-4"><div className="mb-2 text-xs text-muted-foreground">지시 내용</div><p className="whitespace-pre-wrap text-sm">{task.prompt}</p></section>}
           {task.blocks?.length ? <BlockList blocks={task.blocks} loadFullInput={loadFullInput} loadRun={loadRun} running={task.status === "running"} /> : task.tools?.length ? <ToolCalls tools={task.tools} active={task.status === "running"} /> : null}
           {task.output ? <Markdown>{task.output}</Markdown> : <p className="text-sm text-muted-foreground">{task.error ?? "작업 결과를 기다리는 중…"}</p>}
           {task.output && task.error && <p className="text-sm text-destructive">{task.error}</p>}

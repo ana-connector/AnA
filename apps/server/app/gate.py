@@ -8,6 +8,7 @@ or abandoned all leave the same trail (roadmap stage 3: "게이트 통과 시 �
 import contextlib
 import json
 import os
+from pathlib import Path
 import time
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -30,6 +31,7 @@ from packages.orchestrator.branch_store import (
     branch_capability,
     create_branch,
     delete_branch,
+    finish_delegated_branch,
     merge_branch,
 )
 from packages.orchestrator.workspaces import (
@@ -147,6 +149,7 @@ class DelegateRequest(BaseModel):
     task_id: str = ""
     name: str = ""
     branch: str = ""
+    tier: str = ""
 
 
 @router.post("/gate/delegate")
@@ -160,8 +163,15 @@ async def gate_delegate(
         raise HTTPException(status_code=403, detail="unknown gate token")
     if session.delegate_worker is None:
         raise HTTPException(status_code=409, detail="no worker runner for this session")
+    if session.reporting_delegations and not body.task_id.strip():
+        return {"status": "error", "error": "하위 작업 결과를 보고하는 턴입니다. 새 하위 작업을 시작하려면 사용자 요청이 필요합니다."}
     if not body.task_id and (not body.title.strip() or not body.prompt.strip()):
         raise HTTPException(status_code=422, detail="title and prompt are required")
+    tier = body.tier.strip()[:64]
+    if tier and not body.task_id.strip():
+        return await session.delegate_worker(
+            body.title.strip()[:120], body.prompt.strip(), "", body.name.strip(), body.branch.strip(), tier,
+        )
     if body.name.strip() or body.branch.strip():
         return await session.delegate_worker(
             body.title.strip()[:120], body.prompt.strip(), body.task_id.strip(),
@@ -421,6 +431,7 @@ class BranchMergeRequest(BaseModel):
     # for it, so a dirty project is the normal case. The merge refuses it; this
     # is the agent having decided to commit that work first.
     commit_project: bool = False
+    retire: bool = False
 
 
 async def _project_for_token(request: Request, token: str):
@@ -439,6 +450,10 @@ async def _project_for_token(request: Request, token: str):
     caller = await get_workspace(request.app.state.pool, session.thread_id)
     if caller is None:
         raise HTTPException(status_code=404, detail="no such workspace")
+    if caller.conversation_of:
+        caller = await get_workspace(request.app.state.pool, caller.conversation_of)
+        if caller is None:
+            raise HTTPException(status_code=404, detail="no such project")
     if caller.parent_id is None:
         return caller
     project = await get_workspace(request.app.state.pool, caller.parent_id)
@@ -533,15 +548,24 @@ async def gate_merge_branch(
 ) -> dict:
     project = await _project_for_token(request, x_ana_gate_token)
     branch = await _branch_in_project(request, project, branch_id)
-    outcome = await merge_branch(
-        request.app.state.pool,
-        branch.id,
-        commit_project=(body or BranchMergeRequest()).commit_project,
-    )
+    options = body or BranchMergeRequest()
+    runner = request.app.state.runners.get(branch.id)
+    marker = Path(branch.path) / ".ana" / "delegation-running.json"
+    if marker.is_file() or (runner is not None and runner.busy):
+        raise HTTPException(status_code=409, detail="브랜치 작업이 아직 진행 중입니다.")
+    if options.retire:
+        outcome = await finish_delegated_branch(
+            request.app.state.pool, branch.id, branch.name, commit_project=options.commit_project,
+        )
+    else:
+        outcome = await merge_branch(
+            request.app.state.pool, branch.id, commit_project=options.commit_project,
+        )
     return {
         "status": outcome.status,
         "detail": outcome.detail,
         "paths": list(outcome.paths),
+        "retired": options.retire and outcome.status in ("merged", "empty"),
     }
 
 

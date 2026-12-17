@@ -1,211 +1,276 @@
 "use client";
 
-import {
-  useEffect,
-  useImperativeHandle,
-  useRef,
-  useState,
-  type FormEvent,
-  type KeyboardEvent,
-  type Ref,
-} from "react";
-import { CheckIcon, FileIcon, PaperclipIcon, SendIcon, SquareIcon } from "lucide-react";
+import { useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref, type SetStateAction } from "react";
+import { Attachment01Icon } from "@hugeicons/core-free-icons";
+import { FileIcon } from "lucide-react";
+import Link from "next/link";
+import ContextMeter from "@/components/react-bits/ContextMeter";
+import PromptBar, { type PromptBarModel, type PromptBarSendDetail } from "@/components/react-bits/PromptBar";
 import { Command, CommandDialog, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { WorkspaceAction } from "@/components/workbench-controls";
+import { AGENTS, AGENT_LABELS, type AgentChoice } from "@/components/ui/agent-toggle";
 import { useWorkspacePaths } from "@/hooks/use-workspace-paths";
-import { clearSentChatDraft, readChatDraft, writeChatDraft } from "@/lib/chat-draft";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupTextarea,
-} from "@/components/ui/input-group";
+import { COMPOSER_ROUTING_CHANGED, fetchComposerRouting, type ComposerRouting, type ConversationContext } from "@/lib/api";
+import { readChatDraft, writeChatDraft } from "@/lib/chat-draft";
 
-const MAX_ROWS = 3;
+const FILE_SOURCES = [{
+  key: "files", name: "파일 경로 삽입", description: "워크스페이스 파일 검색",
+  icon: Attachment01Icon, attach: true,
+}];
+const COMMANDS = [{
+  key: "summarize", name: "/summarize",
+  description: "이 대화를 요약하는 요청을 입력합니다",
+  prompt: "지금까지 대화에서 결정된 내용과 남은 작업을 요약해줘.",
+}];
 
-/** The message box: a textarea that grows to three lines, with the send button
- *  inside it.
- *
- *  No plan/direct switch: the lead has no tools of its own, so whether a
- *  request needs sub-agents is a judgement about the request, not a setting —
- *  and offering it meant the user could pick the mode that cannot do the job.
- *  It decides per turn now (see packages/orchestrator/planner.py).
- *
- *  Enter sends and Shift+Enter makes a newline — the usual chat contract, which
- *  a plain textarea does not give you.
- *
- *  The draft lives here, not in the page. Held by the chat page, every
- *  keystroke re-rendered the whole transcript — every reply's markdown, the
- *  plan graph — and typing lagged more the longer the conversation got. The
- *  page only hears about the text when it is sent, and fills it through
- *  `ref` (the starter suggestions). */
+type Recognition = {
+  processLocally: boolean;
+  lang: string;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  abort: () => void;
+};
+
+function getRecognition() {
+  const browser = window as Window & { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
+  const recognition = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+  return recognition && "processLocally" in recognition.prototype ? recognition : null;
+}
+
+const noSubscription = () => () => {};
+const noRecognition = () => null;
+
 export type ComposerHandle = {
   fill: (text: string) => void;
   appendQuote: (text: string) => void;
 };
 
+function isAgentChoice(agent: string | undefined): agent is AgentChoice {
+  return agent === "auto" || AGENTS.some((name) => name === agent);
+}
+
 export function Composer({
-  ref,
-  sessionId,
-  onSubmit,
-  onCancel,
-  streaming,
-  connected,
-  placeholder,
+  ref, sessionId, preferredAgent, connectionVersion, onSubmit,
+  onCancel, streaming, connected, placeholder, context,
 }: {
   ref?: Ref<ComposerHandle>;
   sessionId: string;
-  /** Resolves after the server confirms receipt; the box is cleared only then. */
-  onSubmit: (text: string) => Promise<boolean>;
+  preferredAgent: AgentChoice;
+  connectionVersion: number;
+  onSubmit: (text: string, agent: AgentChoice, tier: string) => Promise<boolean>;
   onCancel: () => void;
   streaming: boolean;
   connected: boolean;
   placeholder: string;
+  context: ConversationContext | null;
 }) {
-  // ChatPage keys this component by sessionId, so each session mounts with
-  // its own saved draft instead of resetting state in an effect.
   const [value, setValue] = useState(() => readChatDraft(sessionId));
-  const [submitting, setSubmitting] = useState(false);
-  const [sentFlash, setSentFlash] = useState(false);
-  const [sendFailed, setSendFailed] = useState(false);
+  const draftRef = useRef(value);
+  const [routing, setRouting] = useState<ComposerRouting>();
+  const [sendState, setSendState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const [pickingFile, setPickingFile] = useState(false);
+  const [voiceError, setVoiceError] = useState(false);
   const [fileQuery, setFileQuery] = useState("");
   const files = useWorkspacePaths(sessionId, fileQuery, pickingFile);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const hintId = `composer-hint-${sessionId}`;
-
-  useImperativeHandle(ref, () => ({
-    fill: (text: string) => {
-      setValue(text);
-      writeChatDraft(sessionId, text);
-      textareaRef.current?.focus();
-    },
-    appendQuote: (text: string) => {
-      const quote = text.trim().split("\n").map((line) => `> ${line}`).join("\n");
-      if (!quote) return;
-      setValue((current) => {
-        const next = `${current}${current ? "\n\n" : ""}${quote}\n\n`;
-        writeChatDraft(sessionId, next);
-        return next;
-      });
-      const textarea = textareaRef.current;
-      textarea?.focus();
-      requestAnimationFrame(() => {
-        if (!textarea) return;
-        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
-      });
-    },
-  }), [sessionId]);
-
-  // Grow with the text up to MAX_ROWS, then scroll — measured from the element
-  // rather than counted in characters, which wrapping makes meaningless.
-  useEffect(() => {
-    const element = textareaRef.current;
-    if (!element) return;
-    element.style.height = "auto";
-    const lineHeight = parseFloat(getComputedStyle(element).lineHeight || "20");
-    const padding = element.offsetHeight - element.clientHeight;
-    element.style.height = `${Math.min(element.scrollHeight, lineHeight * MAX_ROWS + padding) }px`;
-  }, [value]);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileSelection = useRef<((path?: string) => void) | null>(null);
+  const recognition = useRef<Recognition>(null);
+  const RecognitionClass = useSyncExternalStore(noSubscription, getRecognition, noRecognition);
 
   useEffect(() => {
-    if (!sentFlash) return;
-    const timer = setTimeout(() => setSentFlash(false), 650);
-    return () => clearTimeout(timer);
-  }, [sentFlash]);
+    let active = true;
+    let request = 0;
+    const load = () => {
+      const id = ++request;
+      void fetchComposerRouting().then((data) => {
+        if (active && id === request) setRouting(data);
+      }).catch(() => {});
+    };
+    load();
+    window.addEventListener(COMPOSER_ROUTING_CHANGED, load);
+    window.addEventListener("focus", load);
+    return () => {
+      active = false;
+      window.removeEventListener(COMPOSER_ROUTING_CHANGED, load);
+      window.removeEventListener("focus", load);
+    };
+  }, [connectionVersion]);
 
-  const insertFile = (path: string) => {
-    const field = textareaRef.current;
-    const start = field?.selectionStart ?? value.length;
-    const end = field?.selectionEnd ?? start;
-    const mention = `@${/\s/.test(path) ? JSON.stringify(path) : path} `;
-    const next = `${value.slice(0, start)}${mention}${value.slice(end)}`;
+  useEffect(() => () => {
+    fileSelection.current?.();
+    if (recognition.current) {
+      recognition.current.onerror = null;
+      recognition.current.abort();
+    }
+  }, []);
+
+  const setDraft = (update: SetStateAction<string>) => {
+    const next = typeof update === "function" ? update(draftRef.current) : update;
+    draftRef.current = next;
     setValue(next);
     writeChatDraft(sessionId, next);
+    setSendState((state) => state === "failed" ? "idle" : state);
+  };
+
+  useImperativeHandle(ref, () => ({
+    fill(text) {
+      setDraft(text);
+      textareaRef.current?.focus();
+    },
+    appendQuote(text) {
+      const quote = text.trim().split("\n").map((line) => `> ${line}`).join("\n");
+      if (!text.trim()) return;
+      setDraft((current) => `${current}${current ? "\n\n" : ""}${quote}\n\n`);
+      const textarea = textareaRef.current;
+      textarea?.focus();
+      requestAnimationFrame(() => textarea?.setSelectionRange(textarea.value.length, textarea.value.length));
+    },
+  }));
+
+  const routes = routing?.lead ?? [];
+  const activeRequestTokens = context?.request_tokens ?? 0;
+  const tiers = routing?.tiers ?? [];
+  const configured = tiers.filter((tier) => routes.some((route) => route.tier === tier));
+  const offeredTiers = configured.length ? tiers.slice(tiers.indexOf(configured[0])) : [];
+  const defaultTier = configured.includes("Medium") ? "Medium" : configured[0];
+  const agents = AGENTS.filter((agent) => (routing?.agents ?? AGENTS).includes(agent));
+  const adapters = [
+    { key: "auto", name: "자동 CLI" },
+    ...agents.map((agent) => ({ key: agent, name: AGENT_LABELS[agent] })),
+  ];
+
+  const describeRoute = (adapter: PromptBarModel | undefined, effort: string) => {
+    const fallback = tiers.slice(0, tiers.indexOf(effort) + 1).reverse();
+    for (const tier of fallback) {
+      const options = routes.filter((route) => route.tier === tier);
+      const route = (tier === effort ? options.find((item) => item.agent === adapter?.key) : undefined) ?? options[0];
+      if (!route) continue;
+      const agent = isAgentChoice(route.agent) && route.agent !== "auto" ? AGENT_LABELS[route.agent] : route.agent;
+      return [tier === effort ? "우선 후보" : tier, agent, route.model ?? "기본 모델", route.effort].filter(Boolean).join(" · ");
+    }
+    return "설정에서 이 단계의 CLI를 지정하세요";
+  };
+
+  const pickFile = () => new Promise<string | undefined>((resolve) => {
+    fileSelection.current = resolve;
+    setFileQuery("");
+    setPickingFile(true);
+  });
+
+  const closeFiles = (path?: string) => {
+    fileSelection.current?.(path);
+    fileSelection.current = null;
     setPickingFile(false);
-    requestAnimationFrame(() => {
-      field?.focus();
-      field?.setSelectionRange(start + mention.length, start + mention.length);
-    });
   };
 
-  const submit = async (event?: FormEvent) => {
-    event?.preventDefault();
-    if (!value.trim() || !connected || submitting) return;
-    const sent = value;
-    setSubmitting(true);
-    setSendFailed(false);
-    setSentFlash(false);
+  const dictate = () => new Promise<string | undefined>((resolve) => {
+    if (!RecognitionClass) return resolve(undefined);
+    const instance = new RecognitionClass();
+    recognition.current = instance;
+    setVoiceError(false);
+    instance.processLocally = true;
+    instance.lang = "ko-KR";
+    instance.onresult = (event) => resolve(event.results[0]?.[0]?.transcript);
+    instance.onerror = () => { setVoiceError(true); resolve(undefined); };
+    instance.onend = () => {
+      if (recognition.current === instance) recognition.current = null;
+      resolve(undefined);
+    };
+    try { instance.start(); } catch { instance.onerror?.(); }
+  });
+
+  const submit = async (text: string, { attachments, model, effort }: PromptBarSendDetail) => {
+    const agent = isAgentChoice(model?.key) ? model.key : preferredAgent;
+    const tier = configured.length ? effort ?? "" : "";
+    const paths = attachments.map((path) => `@${/\s/.test(path) ? JSON.stringify(path) : path}`);
+    const message = [text, paths.join(" ")].filter(Boolean).join("\n\n");
+    setSendState("sending");
     try {
-      if (await onSubmit(sent)) {
-        clearSentChatDraft(sessionId, sent);
-        setValue((current) => current === sent ? "" : current);
-        setSentFlash(true);
-      } else {
-        setSendFailed(true);
-      }
+      const accepted = await onSubmit(message, agent, tier);
+      setSendState(accepted ? "sent" : "failed");
+      return accepted;
     } catch {
-      setSendFailed(true);
-    } finally {
-      setSubmitting(false);
+      setSendState("failed");
+      return false;
     }
   };
 
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Some IMEs report isComposing=false on the Enter that confirms the final
-    // syllable. keyCode 229 still marks that key as part of composition.
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing
-      && event.nativeEvent.keyCode !== 229) {
-      event.preventDefault();
-      void submit();
-    }
-  };
-
-  // The same column as the transcript: a wider box under a narrower reading
-  // line reads as two different pages.
   return (
-    <form onSubmit={submit} className="conversation-column shrink-0 pb-[max(0.875rem,env(safe-area-inset-bottom))] pt-3">
-      <InputGroup className="rounded-xl border-border bg-card shadow-sm focus-within:border-ring/70">
-        <InputGroupTextarea
-          ref={textareaRef}
-          rows={1}
-          value={value}
-          onChange={(e) => { setValue(e.target.value); setSendFailed(false); writeChatDraft(sessionId, e.target.value); }}
-          onKeyDown={onKeyDown}
-          aria-label="메시지 입력"
-          aria-describedby={hintId}
+    <div className="conversation-column shrink-0 pb-[max(0.875rem,env(safe-area-inset-bottom))] pt-3">
+      <div className="relative">
+        {context && (
+          <ContextMeter
+            title="대화 컨텍스트 예산"
+            items={[
+              { label: "최근 대화", tokens: context.recent_tokens },
+              { label: "압축된 대화", tokens: context.summary_tokens },
+              { label: "작성 중인 메시지", tokens: Math.ceil(new TextEncoder().encode(value.trim()).length / 3) },
+              ...(activeRequestTokens > 0 ? [{ label: "처리 중인 메시지", tokens: activeRequestTokens }] : []),
+            ]}
+            limit={context.limit}
+            color="var(--popover-foreground)"
+            surfaceColor="var(--popover)"
+            radius={12}
+            className="absolute bottom-full right-0 z-10 bg-background/95"
+          />
+        )}
+        <PromptBar
+          className="prompt-bar--ana z-20"
+          draft={value}
+          setDraft={setDraft}
+          inputRef={textareaRef}
           placeholder={placeholder}
-          className="max-h-36 resize-none px-3 py-3 text-base leading-[1.6] md:text-base sm:px-4"
+          sources={FILE_SOURCES}
+          commands={COMMANDS}
+          models={adapters}
+          defaultModel={preferredAgent}
+          efforts={offeredTiers}
+          defaultEffort={defaultTier}
+          describeRoute={describeRoute}
+          connected={connected}
+          busy={streaming}
+          onSend={submit}
+          onStop={onCancel}
+          onAttach={pickFile}
+          onDictate={RecognitionClass ? dictate : undefined}
+          onCancelDictate={() => {
+            if (recognition.current) {
+              recognition.current.onerror = null;
+              recognition.current.abort();
+            }
+          }}
+          background="var(--card)"
+          color="var(--card-foreground)"
+          menuBackground="var(--popover)"
+          sparkColor="var(--primary)"
+          sparkEffect
+          maxRows={5}
         />
-        <InputGroupAddon align="block-end" className="gap-2 px-2 pt-0.5 pb-2 sm:px-3">
-          <WorkspaceAction caption="파일 경로 삽입" variant="ghost" size="icon" type="button"
-            onClick={() => { setFileQuery(""); setPickingFile(true); }}>
-            <PaperclipIcon />
-          </WorkspaceAction>
-          <span id={hintId} className="min-w-0 flex-1 text-xs font-normal text-muted-foreground" role="status">
-            {!connected ? "연결 중 · 초안 저장됨" : submitting ? "보내는 중…" : sendFailed ? "전송 실패 · 다시 보내기" : sentFlash ? "전송됨" : streaming ? "현재 작업이 끝나면 이어서 보냅니다" : <span className="hidden sm:inline">Enter로 보내기 · Shift+Enter로 줄바꿈</span>}
-          </span>
-          {streaming && <InputGroupButton type="button" size="icon-sm" variant="destructive" className="workbench-touch size-9"
-            onClick={onCancel} aria-label="응답 중단" title="이 턴 중단"><SquareIcon /></InputGroupButton>}
-          <InputGroupButton type="submit" size="icon-sm" variant="default" className="workbench-send workbench-touch size-9"
-            data-motion={sentFlash ? "sent" : undefined}
-            disabled={!connected || !value.trim() || submitting} aria-label="메시지 보내기" title="보내기 (Enter)">
-            {sentFlash ? <CheckIcon /> : <SendIcon />}
-          </InputGroupButton>
-        </InputGroupAddon>
-      </InputGroup>
-      {pickingFile && <CommandDialog open onOpenChange={setPickingFile} title="파일 경로 삽입"
-        description="작업 공간에서 파일을 찾아 메시지에 경로를 추가합니다.">
+      </div>
+      <p role="status" className="mt-1 min-h-4 px-2 text-xs text-muted-foreground">
+        {!connected ? "연결 중 · 초안 저장됨" : sendState === "sending" ? "보내는 중…" :
+          sendState === "failed" ? "전송 실패 · 다시 보내기" :
+          voiceError ? "기기 내 한국어 음성 인식을 사용할 수 없습니다." :
+          streaming ? "현재 작업이 끝나면 이어서 보냅니다" : routing && !configured.length ?
+            <Link href="/settings" className="underline underline-offset-2">단계별 CLI 설정</Link>
+            : context?.compacted ? "오래된 대화는 압축해서 이어갑니다." : ""}
+      </p>
+      {pickingFile && <CommandDialog open onOpenChange={(open) => { if (!open) closeFiles(); }}
+        title="파일 경로 삽입" description="작업 공간에서 파일을 찾아 메시지에 경로를 추가합니다.">
         <Command shouldFilter={false} label="메시지에 파일 경로 삽입" className="workbench-command">
           <CommandInput value={fileQuery} onValueChange={setFileQuery} placeholder="삽입할 파일 검색" />
           <CommandList>
-            <CommandEmpty>{files.loading ? "검색 중…" : files.error ? "파일을 검색하지 못했습니다." : fileQuery.trim() ? "검색 결과가 없습니다." : "파일 이름이나 경로를 입력하세요."}</CommandEmpty>
-            {files.paths.map((path) => <CommandItem key={path} value={path} className="workbench-touch" onSelect={() => insertFile(path)}>
-              <FileIcon /><span className="min-w-0 truncate font-mono text-xs">{path}</span>
-            </CommandItem>)}
+            <CommandEmpty>{files.loading ? "검색 중…" : files.error ? "파일을 검색하지 못했습니다." :
+              fileQuery.trim() ? "검색 결과가 없습니다." : "파일 이름이나 경로를 입력하세요."}</CommandEmpty>
+            {files.paths.map((path) => (
+              <CommandItem key={path} value={path} className="workbench-touch" onSelect={() => closeFiles(path)}>
+                <FileIcon /><span className="min-w-0 truncate font-mono text-xs">{path}</span>
+              </CommandItem>
+            ))}
           </CommandList>
         </Command>
       </CommandDialog>}
-    </form>
+    </div>
   );
 }

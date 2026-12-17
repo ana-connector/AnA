@@ -95,6 +95,9 @@ class GateSession:
     # Which agent is running right now, so the audit row names the right CLI.
     # Updated per turn by the websocket handler.
     current_agent: Optional[str] = None
+    current_model: Optional[str] = None
+    current_effort: Optional[str] = None
+    current_tier: str = ""
     # This conversation's own workspace directory. The gate refuses calls that
     # reach outside it (see packages/governance/workspace.py); None disables
     # that check, which is what a caller that never set a workspace gets.
@@ -120,6 +123,7 @@ class GateSession:
     # lead's delegate MCP tool, using the current worker ladder.
     delegate_worker: Optional[Callable[..., Awaitable[dict]]] = None
     turn_generation: int = 0
+    reporting_delegations: bool = False
     # Delegate MCP requests run as separate HTTP tasks from the lead turn.
     active_delegations: set[asyncio.Task] = field(default_factory=set)
     # Called when a request this session raised is over, whoever ended it.

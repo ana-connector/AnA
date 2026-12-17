@@ -41,16 +41,21 @@ def branch_turn_content(instruction: str, output: str, task: dict, secrets: list
 async def recover_interrupted_delegations(pool, runner, thread_id: str) -> None:
     """Tell a newly connected lead which worker checkouts outlived the server."""
     from packages.orchestrator.workspaces import list_branches
+    interrupted = []
     for task_branch in await list_branches(pool, thread_id):
         marker = Path(task_branch.path) / ".ana" / "delegation-running.json"
         if marker.exists():
-            await runner.submit(
-                f"[ANA] 작업 「{task_branch.name}」이 서버 재시작으로 중단됐습니다. "
-                f"변경 사항은 {task_branch.branch} 브랜치에 보존됐습니다. "
-                "진행 상황과 변경 사항을 확인해 사용자에게 보고하세요.",
-                "auto", False,
-            )
-            marker.unlink(missing_ok=True)
+            interrupted.append((task_branch, marker))
+    if interrupted:
+        summary = "\n".join(f"- {branch.name} ({branch.branch})" for branch, _ in interrupted)
+        submitted = await runner.submit(
+            "[ANA] 서버 재시작으로 중단된 하위 작업입니다. 브랜치에 보존된 상태를 확인해 "
+            f"사용자에게 한 번에 보고하세요.\n\n{summary}",
+            "auto", False, internal=True,
+        )
+        if submitted:
+            for _, marker in interrupted:
+                marker.unlink(missing_ok=True)
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
@@ -609,6 +614,7 @@ class ClientFrame:
     kind: str
     prompt: str = ""
     agent: str = AUTO
+    tier: str = ""
     # Whether the lead is asked to judge the turn (direct answer vs. a plan of
     # sub-agent tasks). Not a client choice any more: the default follows
     # ANA_PLANNER, so a bare text frame behaves like a JSON one.
@@ -670,6 +676,7 @@ def _parse_client_frame(data: str) -> ClientFrame:
         # "auto" (or anything unknown) hands the choice to the routing rules;
         # a concrete agent from the client still wins.
         agent=payload.get("agent") if payload.get("agent") in AGENTS else AUTO,
+        tier=payload["tier"].strip()[:64] if isinstance(payload.get("tier"), str) else "",
         # Still parsed so an older client's frame is not rejected, but the
         # value no longer decides anything: the lead judges every turn.
         plan_mode=planning_enabled(),
@@ -888,6 +895,7 @@ async def chat_ws(websocket: WebSocket) -> None:
             "workspace_id": thread_id,
             "workspace_name": workspace_name,
             "preferred_agent": setup.preferred_agent,
+            "worker_branch": worker_branch,
             # So the UI can say the turn is running inside the workspace's
             # container — or why it is not.
             "container": bool(container_prefix),
@@ -1020,7 +1028,9 @@ async def chat_ws(websocket: WebSocket) -> None:
                 continue
             # Queued rather than run inline: concurrent prompts are processed in
             # order instead of interrupting the turn in flight.
-            accepted = await runner.submit(frame.prompt, frame.agent, frame.plan_mode, frame.client_id)
+            accepted = await runner.submit(
+                frame.prompt, frame.agent, frame.plan_mode, frame.client_id, tier=frame.tier,
+            )
             if frame.client_id:
                 await websocket.send_json({"type": "prompt_ack", "client_id": frame.client_id,
                                            "accepted": accepted})
@@ -1430,9 +1440,12 @@ async def _build_runner(
 
     grouped_reports: set[int] = set()
 
+    def release_task_branch(workspace_path: str) -> None:
+        (Path(workspace_path) / ".ana" / "delegation-running.json").unlink(missing_ok=True)
+
     async def report_delegation(task_id: str, result: dict) -> None:
         if result.get("workspace_path"):
-            (Path(result["workspace_path"]) / ".ana" / "delegation-running.json").unlink(missing_ok=True)
+            release_task_branch(result["workspace_path"])
         generation = next((key[0] for key, value in delegations.by_request.items() if value == task_id), None)
         if generation is None or generation in grouped_reports:
             return
@@ -1442,18 +1455,28 @@ async def _build_runner(
         runner = app.state.runners.get(thread_id)
         if runner is not None and runner.current_turn_task is not None:
             await asyncio.gather(asyncio.shield(runner.current_turn_task), return_exceptions=True)
-        members = [delegations.by_id[value] for key, value in delegations.by_request.items()
+        members = [(key[1], delegations.by_id[value]) for key, value in delegations.by_request.items()
                    if key[0] == generation]
-        results = await asyncio.gather(*(asyncio.shield(member) for member in members), return_exceptions=True)
+        results = await asyncio.gather(
+            *(asyncio.shield(member) for _, member in members), return_exceptions=True,
+        )
         summaries = []
-        for item in results:
+        for (title, _), item in zip(members, results):
             if isinstance(item, BaseException):
-                summaries.append(f"실패: {item}")
+                summaries.append(f"{title} (실패): {item or '작업이 중지됐습니다.'}")
             else:
                 summaries.append(
-                    f"{item.get('status', 'error')}: {item.get('error') or ''}\n{item.get('output') or ''}"
+                    f"{title} ({item.get('status', 'error')}): {item.get('error') or ''}\n"
+                    f"{item.get('output') or ''}"
                 )
-        report = "[ANA] 하위 작업 결과를 한 번에 검토해 사용자에게 요약하세요.\n\n" + "\n\n".join(summaries)
+        report = (
+            "[ANA] 하위 작업 결과입니다. 병합 대기 중인 성공 작업을 검토하고 "
+            "원래 요청에 따라 리드가 branch.merge_branch로 병합하세요. "
+            "각 작업의 검증, 병합, 배포 상태를 실제 확인한 범위에서 "
+            "사용자에게 한 번에 보고하세요. 실패는 원인과 보존된 브랜치를 알려 주세요. "
+            "사용자가 원래 요청한 후속 작업이 있으면 그 범위에서 마무리하세요.\n\n"
+            + "\n\n".join(summaries)
+        )
         if runner is not None and not runner.closed:
             await runner.submit(report, "auto", False, internal=True)
         else:
@@ -1465,7 +1488,7 @@ async def _build_runner(
         from packages.orchestrator.branch_store import create_branch
         branch = await create_branch(
             app.state.pool, project_id=thread_id, name=name,
-            branch=branch_name or None, allow_nested=True, allow_dirty=True,
+            branch=branch_name or None, allow_nested=True,
         )
         marker = Path(branch.path) / ".ana" / "delegation-running.json"
         marker.parent.mkdir(parents=True, exist_ok=True)
@@ -1485,19 +1508,23 @@ async def _build_runner(
             meta=meta,
         )
 
-    async def finish_task_branch(branch, title, task):
-        from packages.orchestrator.branch_store import finish_delegated_branch
+    async def prepare_task_branch(branch, title, task):
+        from packages.orchestrator.branch_store import prepare_delegated_branch
         if task.get("history_error"):
             return {"status": "failed", "detail": "브랜치 기록 저장 실패"}
         branch_runner = app.state.runners.get(branch.id)
         if branch_runner is not None and branch_runner.busy:
             return {"status": "failed", "detail": "브랜치 대화가 아직 진행 중입니다."}
-        outcome = await finish_delegated_branch(app.state.pool, branch.id, title)
+        outcome = await prepare_delegated_branch(app.state.pool, branch.id, title)
         return {"status": outcome.status, "detail": outcome.detail,
                 "paths": list(outcome.paths), "commit": outcome.commit}
 
     async def delegate_worker(title: str, prompt: str, task_id: str = "",
-                              name: str = "", branch_name: str = "") -> dict:
+                              name: str = "", branch_name: str = "", tier: str = "") -> dict:
+        parent_tier = gate_session.current_tier
+        parent_agent = gate_session.current_agent or ""
+        parent_model = gate_session.current_model
+        parent_effort = gate_session.current_effort
         current_runner = app.state.runners.get(thread_id)
         origin_client_id = current_runner.client_id if current_runner else ""
 
@@ -1515,14 +1542,15 @@ async def _build_runner(
                 thread_id=thread_id, origin_client_id=origin_client_id,
                 create_task_branch=create_task_branch,
                 save_branch_turn=save_branch_turn,
-                finish_task_branch=finish_task_branch,
+                prepare_task_branch=prepare_task_branch,
                 branch_send=app.state.runners.publish_external,
-                name=name, branch_name=branch_name,
+                name=name, branch_name=branch_name, parent_tier=parent_tier, tier=tier,
+                parent_agent=parent_agent, parent_model=parent_model, parent_effort=parent_effort,
             )
 
         return await delegations.request(
             gate_session.turn_generation, title, prompt, spawn, task_id,
-            name, branch_name,
+            name, branch_name, tier,
         )
 
     gate_session.delegate_worker = delegate_worker
@@ -1538,6 +1566,8 @@ async def _build_runner(
             "adapter_factory": adapter_factory,
             "worker_factory": worker_factory,
             "create_task_branch": create_task_branch,
+            "prepare_task_branch": prepare_task_branch,
+            "release_task_branch": release_task_branch,
             "save_branch_turn": save_branch_turn,
             "gate_session": gate_session,
             "claude_auth_mode": read_auth_mode(),

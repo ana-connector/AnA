@@ -15,8 +15,8 @@ in it, and that agent's ongoing conversation.
 A project can hold **feature branches**. Each has its own checkout (a git
 worktree inside the project folder), its own lead agent and its own
 conversation, so several features move at once without contending for the same
-files. `main` has a lead agent too — it is the project itself. A branch's work
-reaches main when you press merge.
+files. `main` has a lead agent too — it is the project itself. A branch's
+work reaches main when you or the lead merge it.
 
 - **Stack**: Python (FastAPI + LangGraph + Postgres/pgvector) · TypeScript
   (Next.js, ANA's own UI) · Docker Compose
@@ -233,12 +233,11 @@ id space, so it gets a lead agent, a conversation, a system prompt, an icon,
 the archive and the gate's confinement the same way a workspace does.
 
 - The checkout is a git worktree at `<project>/.ana/branches/<name>`, on the
-  branch `ana/branch/<name>`. Unlike `.ana/worktrees/`, where a turn's
-  sub-agents get a checkout that is created and removed inside that turn, a
-  branch checkout lives until you delete it.
+  branch `ana/branch/<name>`. The checkout stays available until the branch is
+  removed.
 - The sidebar lists branches indented under their project. The project row
   *is* `main`: clicking it opens main's conversation, as it always has.
-- A merge happens only when you press it, and only into the base branch
+- You or the lead can merge into the base branch
   recorded when the branch was created. If the project checkout has moved to
   another branch, the merge is refused rather than aimed somewhere else.
 - Main's lead agent edits the project folder directly and ANA never commits
@@ -488,11 +487,11 @@ runtime dependency ([NOTICE.md](NOTICE.md)).
 - **Sidebar (inset)** lists workspaces — folder, turn count, last agent —
   and opening one switches the whole conversation to it. Creating a workspace
   takes a name and an optional existing folder to adopt.
-- **Auto routing**: the composer has no agent buttons by default. The rules in
-  `config/routing.yaml` pick the CLI per message (implementation to Codex,
-  explanation and review to Claude; no match keeps the CLI that already holds
-  the context), and the header shows which model answered and why. `Claude` /
-  `Codex` remain as a manual override.
+- **CLI and routing tier**: the composer lets you choose a preferred CLI and
+  tier. The routing settings define the tier names and their order, and the
+  model and reasoning effort for each CLI. ANA tries the CLIs in the selected
+  tier before moving to the next lower tier when quota runs out. Existing
+  routing applies until at least one CLI is assigned to a tier.
 - **Sub-agent transcripts** open from the plan they belong to — click a task
   in the graph or its row in the list and a side panel shows what that worker
   was told, what it ran and what it answered, with the conversation still on
@@ -575,12 +574,11 @@ finishes.
 
 - Workers share the thread's gate token, so every tool call they make is
   screened and confined exactly like the lead's. What they do not share is the
-  *directory*: each gets its own `git worktree` under `.ana/worktrees/` when the
-  workspace is a repository, and AnA merges the branches back one at a time as
-  the workers finish. A conflict is reported, never resolved — the branch is
-  left in place and the task result names it. Lead-requested `run_task` workers
-  use separate registered task branches. A plain directory has nothing to
-  branch from, so its planned workers share it as before.
+  *directory*: in a Git repository each worker gets its own branch and
+  worktree. AnA reports the branch and commit to the lead for review and
+  merging. The lead can pass `retire=true` to `branch.merge_branch` to remove
+  the completed worker branch while preserving its conversation. Failed and
+  conflicting branches remain available for inspection.
 - **The lead reads the shared files once, not once per worker.** A plan may carry
   a `context` — the workspace-relative files every task needs, plus notes the
   lead already has — and AnA excerpts those files itself and puts them in front

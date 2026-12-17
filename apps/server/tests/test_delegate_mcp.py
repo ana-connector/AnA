@@ -8,8 +8,8 @@ def test_lists_one_routed_worker_tool():
     assert tool["name"] == TOOL_NAME
     assert tool["inputSchema"]["required"] == []
     assert "task_id" in tool["inputSchema"]["properties"]
-    assert {"name", "branch"} <= tool["inputSchema"]["properties"].keys()
-    assert "worker routing" in tool["description"]
+    assert {"name", "branch", "tier"} <= tool["inputSchema"]["properties"].keys()
+    assert "same tier and model" in tool["description"]
 
 
 def test_rejects_missing_task_details_before_http_call():
@@ -49,6 +49,7 @@ def test_explicit_branch_fields_reach_gate(monkeypatch):
         return io.BytesIO(b'{"status":"done","output":"ok"}')
 
     monkeypatch.setattr(delegate.urllib.request, "urlopen", urlopen)
-    delegate._call({"title": "작업", "prompt": "Do it", "name": "Readable", "branch": "feat/work"})
+    delegate._call({"title": "작업", "prompt": "Do it", "name": "Readable", "branch": "feat/work", "tier": "High"})
     assert captured[0]["name"] == "Readable"
     assert captured[0]["branch"] == "feat/work"
+    assert captured[0]["tier"] == "High"

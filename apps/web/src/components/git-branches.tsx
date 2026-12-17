@@ -66,7 +66,7 @@ export function CreateBranchDialog({ project, onClose }: {
     <DialogContent>
       <DialogHeader>
         <DialogTitle>브랜치 추가</DialogTitle>
-        <DialogDescription>{project.name}에서 새 작업 브랜치를 만들거나 기존 체크아웃을 엽니다.</DialogDescription>
+        <DialogDescription>{project.name}에서 새 작업 브랜치를 만들거나 기존 체크아웃을 엽니다. 커밋하지 않은 변경은 새 브랜치를 만들기 전에 자동으로 커밋됩니다.</DialogDescription>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-5">
         <FieldGroup>

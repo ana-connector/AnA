@@ -19,14 +19,21 @@
 #
 # Editing this file takes effect on the next turn — no restart.
 
+# Lowest to highest. Each tier is shared by the lead and delegated agents.
+# Delegation defaults to the same tier and model as its lead; lower tiers are the fallback.
+# Basic auto routing still reads the rules in their listed order.
+tiers: [Low, Medium, High, Extra, Max]
+
 lead:
   - agent: codex
     model: gpt-6-astra
+    tier: Extra
     until:
       window: five_hour
       utilization: 0.25
   - agent: claude
     model: fable
+    tier: High
     effort: medium
     until:
       window: five_hour
@@ -38,6 +45,7 @@ lead:
   # docs/plans/2026-09-23-kimi-adapter.md) — so the threshold is loose.
   - agent: kimi
     model: kimi-code/k3
+    tier: Medium
     effort: high
     until:
       window: five_hour
@@ -47,6 +55,7 @@ lead:
   # reached. 0.95 is "the subscription is about to refuse anyway".
   - agent: claude
     model: opus
+    tier: Max
     effort: high
     until:
       window: five_hour
@@ -58,29 +67,4 @@ lead:
   # can actually reach.
   - agent: opencode
     model: opencode/space-bunny-free
-
-# Sub-agents do the actual work (files, commands, edits), so they get the
-# models that are good at it, with the same "spend the cheap window first"
-# shape. `default` applies when the plan does not name a preference.
-workers:
-  default:
-    - agent: codex
-      model: gpt-6-astra
-      effort: medium
-      until:
-        window: five_hour
-        utilization: 0.9
-    - agent: kimi
-      model: kimi-code/k3
-      effort: high
-      until:
-        window: five_hour
-        utilization: 0.8
-    - agent: claude
-      model: opus
-      until:
-        window: five_hour
-        utilization: 0.95
-    # Same last resort as the lead ladder, for the same reason.
-    - agent: opencode
-      model: opencode/space-bunny-free
+    tier: Low

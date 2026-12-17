@@ -1,5 +1,6 @@
 """The delegate path through the graph: plan, fan out, synthesize."""
 import asyncio
+from pathlib import Path
 from typing import AsyncIterator, Optional
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,11 +12,13 @@ from apps.server.app.graph import build_graph
 from packages.adapters.base import AdapterEvent, AgentAdapter
 from packages.memory.embeddings import EmbeddingModel
 from packages.observability import metrics
+from packages.orchestrator import worktrees
+from packages.orchestrator.branch_store import create_branch, prepare_delegated_branch
 from packages.orchestrator.workspaces import create_workspace, run_workspace_migrations, set_workspace_system_prompt
 
 PLAN_JSON = (
     '{"mode": "delegate", "tasks": ['
-    '{"title": "구현", "agent": "codex", "prompt": "어댑터 구현"},'
+    '{"title": "구현", "agent": "codex", "tier": "Extra", "prompt": "어댑터 구현"},'
     '{"title": "리뷰", "agent": "claude", "prompt": "설계 리뷰"}]}'
 )
 
@@ -338,7 +341,7 @@ async def test_replanning_limit_can_assign_another_worker(db_pool):
 @pytest.mark.asyncio
 async def test_worker_tokens_are_attributed_to_the_worker_model(db_pool):
     lead = ScriptedAdapter([
-        '{"mode":"delegate","tasks":[{"title":"검토","agent":"kimi","prompt":"review"}]}',
+        '{"mode":"delegate","tasks":[{"title":"검토","agent":"kimi","tier":"Medium","prompt":"review"}]}',
         DONE_JSON, "완료",
     ])
     tracker = Mock()
@@ -515,6 +518,48 @@ async def test_execute_plan_uses_lead_without_worker_and_revokes_scope(db_pool):
     assert values["response_text"] == "확인했습니다"
     assert "[EXECUTION SCOPE]" in lead.prompts[1]
     assert gate_session.lead_scope is None
+
+
+@pytest.mark.asyncio
+async def test_planned_worker_leaves_a_commit_for_the_lead_to_merge(db_pool, tmp_path):
+    for args in (("init", "-b", "main"), (*worktrees.IDENTITY, "commit", "--allow-empty", "-m", "base")):
+        code, output = await worktrees.git(*args, cwd=str(tmp_path))
+        assert code == 0, output
+    await run_workspace_migrations(db_pool)
+    project = await create_workspace(db_pool, name="Planner", path=str(tmp_path))
+    lead = ScriptedAdapter([
+        '{"mode":"delegate","tasks":[{"title":"구현","prompt":"Create file"}]}',
+        DONE_JSON, "검토 대기",
+    ])
+    prepared = []
+    released = []
+
+    async def open_branch(title):
+        return await create_branch(db_pool, project_id=project.id, name=title)
+
+    async def prepare(branch, title, _record):
+        outcome = await prepare_delegated_branch(db_pool, branch.id, title)
+        prepared.append((branch, outcome))
+        return {"status": outcome.status, "commit": outcome.commit, "detail": outcome.detail}
+
+    def worker_factory(_agent, _model, _effort, _scope, worker_workspace):
+        (Path(worker_workspace) / "change.txt").write_text("worker change", encoding="utf-8")
+        return ScriptedAdapter(["완료"])
+
+    config = _config(db_pool, lead, worker_factory, project.id)
+    config["configurable"].update(
+        workspace_dir=project.path, create_task_branch=open_branch,
+        prepare_task_branch=prepare, release_task_branch=released.append,
+    )
+    await _run(build_graph(InMemorySaver()), config)
+
+    [(branch, outcome)] = prepared
+    assert outcome.status == "ready"
+    assert released == [branch.path]
+    assert not (tmp_path / "change.txt").exists()
+    assert branch.id in lead.prompts[-1]
+    assert outcome.commit in lead.prompts[-1]
+    assert "리드 검토 및 병합 대기" in lead.prompts[-1]
 
 
 @pytest.mark.asyncio

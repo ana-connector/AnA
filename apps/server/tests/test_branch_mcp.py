@@ -239,6 +239,37 @@ def test_an_agent_creates_merges_and_deletes_in_its_own_project(client, tmp_path
     assert client.delete(f"/gate/branches/{created['id']}", headers=headers).status_code == 200
 
 
+def test_lead_explicitly_merges_and_retires_a_prepared_worker_branch(client, tmp_path, workspace_pool):
+    import asyncio
+    from packages.orchestrator.branch_store import prepare_delegated_branch
+
+    folder = _repo(tmp_path / "proj")
+
+    async def setup():
+        project = await create_workspace(workspace_pool, name="proj", path=str(folder))
+        branch = await create_branch(workspace_pool, project_id=project.id, name="worker")
+        (Path(branch.path) / "change.txt").write_text("worker changes", encoding="utf-8")
+        assert (await prepare_delegated_branch(workspace_pool, branch.id, "worker")).status == "ready"
+        return project, branch
+
+    project, branch = asyncio.run(setup())
+    route = f"/gate/branches/{branch.id}/merge"
+    headers = {"x-ana-gate-token": _token_for(client, project.id)}
+    marker = Path(branch.path) / ".ana" / "delegation-running.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}", encoding="utf-8")
+
+    assert client.post(route, json={"retire": True}, headers=headers).status_code == 409
+    assert not (folder / "change.txt").exists()
+    marker.unlink()
+
+    merged = client.post(route, json={"retire": True}, headers=headers).json()
+    assert merged["status"] == "merged"
+    assert merged["retired"] is True
+    assert (folder / "change.txt").read_text(encoding="utf-8") == "worker changes"
+    assert not Path(branch.path).exists()
+
+
 def test_the_gate_reports_a_refused_delete_rather_than_forcing_it(client, tmp_path, workspace_pool):
     import asyncio
 

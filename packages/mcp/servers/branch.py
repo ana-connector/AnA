@@ -110,7 +110,8 @@ TOOLS = [
         "name": MERGE,
         "description": (
             "Merge a branch's work back into the project. Read the result "
-            "rather than assuming it worked — most outcomes are not 'merged':\n"
+            "to verify that it worked. For a completed worker branch, use its "
+            "workspace ID from the completion report.\n"
             "- merged: the work is in the project now\n"
             "- empty: the branch has nothing the project does not have\n"
             "- dirty: the project has uncommitted changes. Retry with "
@@ -127,7 +128,11 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "id": {"type": "string", "description": "From " + LIST},
+                "id": {"type": "string", "description": "Workspace ID from the completion report or " + LIST},
+                "retire": {
+                    "type": "boolean",
+                    "description": "After success, remove the worker checkout and branch while retaining its conversation.",
+                },
                 "commit_project": {
                     "type": "boolean",
                     "description": (
@@ -287,11 +292,17 @@ def _call_tool(name: str, arguments: dict) -> dict:
             branch_id = str(arguments.get("id") or "").strip()
             if not branch_id:
                 return _error("id is required.")
+            payload = {"commit_project": bool(arguments.get("commit_project"))}
+            if arguments.get("retire"):
+                payload["retire"] = True
             outcome = _request(
                 "POST", f"/gate/branches/{urllib.parse.quote(branch_id)}/merge",
-                {"commit_project": bool(arguments.get("commit_project"))},
+                payload,
             )
-            return _text(_merge_text(outcome))
+            message = _merge_text(outcome)
+            if outcome.get("retired"):
+                message += " Worker branch retired and conversation preserved."
+            return _text(message)
 
         if name == DELETE:
             branch_id = str(arguments.get("id") or "").strip()

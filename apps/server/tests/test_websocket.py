@@ -117,7 +117,7 @@ def client_with_fake_adapter(db_pool, postgres_dsn, monkeypatch, tmp_path):
 # Frames the server sends around the content: which phase the turn is in, which
 # CLI was routed to, which model answered. Positional reads skip them, so a new
 # one does not break tests that are about the content.
-NOISE_FRAMES = {"status", "route", "model", "plan", "queue", "prompt"}
+NOISE_FRAMES = {"status", "route", "model", "plan", "queue", "prompt", "context"}
 
 
 def next_content(ws, skip=NOISE_FRAMES):

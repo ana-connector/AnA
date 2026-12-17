@@ -1,4 +1,4 @@
-"""Run lead-requested tasks through the worker routing ladder."""
+"""Run lead-requested tasks through the shared routing table."""
 import asyncio
 import contextlib
 import os
@@ -17,6 +17,7 @@ from packages.orchestrator.activity import (
     supervise,
     wall_timeout_seconds,
 )
+from packages.orchestrator import branches
 from packages.orchestrator import context as shared_context
 from packages.orchestrator import timeline as timeline_blocks
 from packages.orchestrator import worktrees
@@ -25,7 +26,7 @@ from packages.orchestrator.breaker import (
     is_usage_limit,
 )
 from packages.orchestrator.cooldown import label_for, shared as shared_cooldowns, usable
-from packages.orchestrator.routing import WORKER, decide, load_routing_table
+from packages.orchestrator.routing import load_routing_table
 
 
 # Return immediately by default. A configured positive wait remains useful for
@@ -48,20 +49,20 @@ class DelegationManager:
         self.active = active
         self.wait_seconds = default_wait_seconds() if wait_seconds is None else wait_seconds
         self.by_id: dict[str, asyncio.Task] = {}
-        self.by_request: dict[tuple[int, str, str, str, str], str] = {}
+        self.by_request: dict[tuple[int, str, str, str, str, str], str] = {}
         self.on_complete: Optional[Callable[[str, dict], Awaitable[None]]] = None
 
     async def request(
         self, generation: int, title: str, prompt: str,
         spawn: Callable[[], Awaitable[dict]], task_id: str = "",
-        name: str = "", branch_name: str = "",
+        name: str = "", branch_name: str = "", tier: str = "",
     ) -> dict:
         if task_id:
             task = self.by_id.get(task_id)
             if task is None:
                 return {"status": "error", "error": "알 수 없는 하위 작업 ID입니다."}
         else:
-            key = (generation, title, prompt, name, branch_name)
+            key = (generation, title, prompt, name, branch_name, tier)
             task_id = self.by_request.get(key) or uuid.uuid4().hex
             task = self.by_id.get(task_id)
             if task is None:
@@ -112,10 +113,15 @@ async def run_routed_task(
     origin_client_id: str = "",
     create_task_branch: Optional[Callable[[str], Awaitable[object]]] = None,
     save_branch_turn: Optional[Callable[[object, str, str, dict], Awaitable[None]]] = None,
-    finish_task_branch: Optional[Callable[[object, str, dict], Awaitable[dict]]] = None,
+    prepare_task_branch: Optional[Callable[[object, str, dict], Awaitable[dict]]] = None,
     branch_send: Optional[Callable[[str, dict], Awaitable[None]]] = None,
     name: str = "",
     branch_name: str = "",
+    parent_tier: str = "",
+    tier: str = "",
+    parent_agent: str = "",
+    parent_model: Optional[str] = None,
+    parent_effort: Optional[str] = None,
 ) -> dict:
     agent_id = f"routed:{uuid.uuid4().hex[:12]}"
     original_prompt = prompt
@@ -127,17 +133,20 @@ async def run_routed_task(
         prompt,
         shared_context.render(None, workspace_dir, remembered=shared_context.recall(workspace_dir)),
     )
-    selected = decide(None, role=WORKER, usage=usage_tracker.snapshot())
-    rungs = load_routing_table().rungs_for(WORKER)
-    selected_index = next((i for i, rung in enumerate(rungs)
-                           if (rung.agent, rung.model) == (selected.agent, selected.model)), 0)
-    # A rung that just refused for lack of capacity is skipped rather than
-    # asked again per task: one spent 5-hour window used to be rediscovered by
-    # every worker that followed (packages/orchestrator/cooldown.py).
-    routes = usable(rungs[selected_index:])
+    try:
+        target_tier, candidates = load_routing_table().delegation_routes(
+            parent_tier=parent_tier, override=tier, usage=usage_tracker.snapshot(),
+            parent_agent=parent_agent, parent_model=parent_model, parent_effort=parent_effort,
+        )
+    except ValueError as exc:
+        return {"status": "error", "error": str(exc)}
+    routes = usable(candidates)
+    if not routes:
+        return {"status": "error", "error": f"「{target_tier or '기본 자동'}」에서 사용할 수 있는 하위 에이전트가 없습니다."}
+    selected = routes[0]
     cooldowns = shared_cooldowns()
     task = {"id": f"native:{agent_id}", "title": title, "agent": selected.agent,
-            "model": selected.model, "status": "running", "output": "",
+            "model": selected.model, "tier": selected.tier, "status": "running", "output": "",
             "prompt": mask_secrets(original_prompt, secrets or []),
             "tools": [], "blocks": [], "turn_client_id": origin_client_id}
     native_agents[agent_id] = task
@@ -194,24 +203,17 @@ async def run_routed_task(
                                            task.get("output") or _text_so_far(task), task)
                 except Exception as exc:
                     task["history_error"] = mask_secrets(str(exc), secrets or [])
-        if result["status"] == "done" and finish_task_branch is not None:
+        prepared = {}
+        if result["status"] == "done" and prepare_task_branch is not None:
             try:
-                finish = await finish_task_branch(branch, title, task)
+                prepared = await prepare_task_branch(branch, title, task)
             except Exception as exc:
-                finish = {"status": "failed", "detail": str(exc)}
-            task["merge"] = finish
-            if finish["status"] not in ("merged", "empty"):
+                prepared = {"status": "failed", "detail": mask_secrets(str(exc), secrets or [])}
+            if prepared["status"] not in ("ready", "empty"):
                 result["status"] = "error"
-                result["error"] = f"작업 병합 실패: {finish.get('detail') or finish['status']}"
+                result["error"] = f"작업 브랜치 준비 실패: {prepared.get('detail') or prepared['status']}"
                 task.update(status="error", error=result["error"])
-        notice = f"[ANA] 작업 브랜치: {branch.branch} (워크스페이스: {branch.id})."
-        merge_status = (task.get("merge") or {}).get("status")
-        if merge_status == "empty":
-            notice += " 변경 사항이 없습니다."
-        elif merge_status == "merged":
-            notice += " 원래 워크스페이스에 병합했습니다."
-        else:
-            notice += " 브랜치를 보존했습니다."
+        notice = branches.task_branch_notice(branch.branch, branch.id, prepared)
         result["output"] = f"{result.get('output') or ''}\n\n{notice}".strip()
         if task.get("history_error"):
             result["output"] += f"\n브랜치 대화 기록 저장 실패: {task['history_error']}"
@@ -224,73 +226,32 @@ async def run_routed_task(
         result["workspace_id"] = branch.id
         return result
 
-    # Same isolation a planned worker gets (apps/server/app/graph.py): its own
-    # git worktree on its own branch, merged back when it finishes. Until now a
-    # delegated worker edited the session workspace directly, so it and the lead
-    # — which keeps working while it waits on the tool result — wrote to one
-    # directory and one git index.
+    # Git callers without registered branches hand the lead a local worktree.
     tree = (
         await worktrees.create(workspace_dir, agent_id, thread_id=thread_id)
         if workspace_dir
         else None
     )
     cwd = tree.path if tree is not None else workspace_dir
-    try:
-        result = await _run_ladder(
-            routes, task, prompt, cwd,
-            worker_factory=worker_factory, usage_tracker=usage_tracker,
-            announce=announce, secrets=secrets, activity=activity,
-            agent_id=agent_id, cooldowns=cooldowns,
-        )
-    finally:
-        if tree is not None:
-            # In `finally`, like the fan-out's: a worker that raised, or a turn
-            # the user cancelled, would otherwise leave its checkout and its
-            # branch behind in the workspace.
-            merged = await _merge_back(tree, title, workspace_dir)
-            with contextlib.suppress(Exception):
-                await worktrees.remove(tree, keep_branch=not merged.merged)
+    result = await _run_ladder(
+        routes, task, prompt, cwd,
+        worker_factory=worker_factory, usage_tracker=usage_tracker,
+        announce=announce, secrets=secrets, activity=activity,
+        agent_id=agent_id, cooldowns=cooldowns,
+    )
     if tree is not None:
-        _report_merge(task, result, merged)
+        prepared = {}
+        if result["status"] == "done":
+            outcome = await branches.prepare_worktree(tree, f"ANA delegate: {title}")
+            prepared = {"status": outcome.status, "commit": outcome.commit}
+            if outcome.status not in ("ready", "empty"):
+                result.update(status="error", error=outcome.detail)
+                task.update(status="error", error=outcome.detail)
+        notice = branches.task_branch_notice(tree.branch, "", prepared)
+        result["output"] = f"{result.get('output') or ''}\n\n{notice}".strip()
+        task["output"] = result["output"]
         await announce()
     return result
-
-
-async def _merge_back(tree, title: str, workspace_dir: str) -> worktrees.MergeResult:
-    try:
-        return await worktrees.merge(
-            tree,
-            f"ANA delegate: {title}",
-            # Per workspace: the lead's own fan-out merges into the same index.
-            lock=worktrees.merge_lock_for(workspace_dir or "."),
-        )
-    except Exception as exc:  # noqa: BLE001 - reported, not swallowed: the work
-        # is still on its branch and whoever reads the result has to be told
-        # which one.
-        return worktrees.MergeResult(
-            merged=False, reason=f"병합을 실행하지 못함: {exc}", branch=tree.branch
-        )
-
-
-def _report_merge(task: dict, result: dict, merged: worktrees.MergeResult) -> None:
-    """Puts the merge outcome where the lead will actually read it.
-
-    The delegate tool hands the lead one string (packages/mcp/servers/delegate.py),
-    so a conflict that only lands in the task record is a conflict the lead never
-    hears about — and it would then answer the user as though the work had been
-    applied."""
-    task["merge"] = {
-        "merged": merged.merged, "empty": merged.empty,
-        "branch": merged.branch, "reason": merged.reason,
-    }
-    if merged.merged:
-        return
-    notice = (
-        f"[ANA] 이 작업의 변경은 병합되지 못했습니다. 작업 내용은 "
-        f"{merged.branch} 브랜치에 있습니다: {merged.reason}"
-    )
-    result["output"] = f"{result.get('output') or ''}\n\n{notice}".strip()
-    task["output"] = result["output"]
 
 
 async def _run_ladder(
@@ -302,11 +263,13 @@ async def _run_ladder(
     Split out so the caller's `finally` can always merge and remove the
     worktree — the same shape `_work_the_task` has in the fan-out."""
     for index, route in enumerate(routes):
-        task.update(agent=route.agent, model=route.model, status="running", output="",
+        task.update(agent=route.agent, model=route.model, tier=route.tier, status="running", output="",
                     blocks=[], session_id=None)
         await announce()
         idle_for = 0.0
         ran_for = 0.0
+        idle_clean = False
+        base_head = await _head(cwd)
         run = None
         try:
             adapter = worker_factory(route.agent, route.model, route.effort, Scope(), cwd)
@@ -354,6 +317,11 @@ async def _run_ladder(
             usage_tracker.record_tokens(route.agent, run.tokens, usd=float(run.cost_usd or 0.0))
         except IdleTimeout as idle:
             idle_for = idle.idle_for
+            # A stalled worker that left no commit and no dirty files did no
+            # work, so retrying the task on the next rung cannot duplicate it.
+            # That is precisely when an idle timeout used to be terminal even
+            # though the branch was still untouched.
+            idle_clean = not await _has_work(cwd, base_head)
             error, output, failed = (
                 f"하위 에이전트가 {idle.idle_for:.0f}초 동안 아무 활동이 없어 중단했습니다.",
                 _text_so_far(task),
@@ -387,7 +355,12 @@ async def _run_ladder(
         # A CLI error goes to the next rung whatever its reason. A timeout does
         # not: the worker may already have committed, and a second model
         # redoing the task from scratch would apply it twice.
-        if index + 1 < len(routes) and not (idle_for or ran_for):
+        can_fail_over = (
+            idle_clean
+            if idle_for
+            else not ran_for
+        )
+        if index + 1 < len(routes) and can_fail_over:
             next_route = routes[index + 1]
             record_failover(f"{route.agent}/{route.model}",
                             f"{next_route.agent}/{next_route.model}")
@@ -410,6 +383,18 @@ async def _run_ladder(
     task.update(status="error", error="사용 가능한 하위 에이전트가 없습니다.")
     await announce()
     return {"status": "error", "error": task["error"]}
+
+
+async def _head(cwd: str) -> str:
+    code, output = await worktrees.git("rev-parse", "HEAD", cwd=cwd)
+    return output.strip() if code == 0 else ""
+
+
+async def _has_work(cwd: str, base_head: str) -> bool:
+    code, status = await worktrees.git("status", "--porcelain", cwd=cwd)
+    if code != 0 or status.strip():
+        return True
+    return bool(base_head) and await _head(cwd) != base_head
 
 
 def _text_so_far(task: dict) -> str:

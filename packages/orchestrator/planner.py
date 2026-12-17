@@ -1,6 +1,6 @@
 """Planning step: the lead agent decides whether to split a request.
 
-The lead describes tasks and dependencies; the worker routing ladder chooses
+The lead describes tasks and dependencies; the shared routing table chooses
 their models at execution time. Python parses the plan safely — a model's JSON arrives
 wrapped in prose, fenced, truncated, or with fields it invented.
 """
@@ -15,6 +15,7 @@ from packages.orchestrator.context import MAX_FILES as MAX_CONTEXT_FILES
 from packages.orchestrator.context import SharedContext
 from packages.orchestrator.context import parse as parse_context
 from packages.orchestrator.handoff import AGENTS
+from packages.orchestrator.routing import load_routing_table
 
 DIRECT = "direct"
 EXECUTE = "execute"
@@ -69,8 +70,10 @@ If independent tasks clearly benefit from parallel work or isolation, delegate:
 ], "verify": "docker compose config -q"}
 
 Rules:
-- Do not set `agent`. ANA chooses each worker's CLI and model automatically
-  from the worker routing ladder when the task starts.
+- Do not set `agent`. ANA chooses each worker's CLI and model from the shared
+  routes, starting on the same tier and model as the lead. Pass the optional
+  task `tier` using an exact configured name when the user asks for a different tier.
+  Configured tiers from lowest to highest: %(routing_tiers)s.
 - `title` is what the user sees in the UI, so **write titles in Korean**.
   `prompt` is read by a sub-agent, so write it in English.
 - `scope` is the permission you grant that sub-agent (optional, defaults to full
@@ -135,6 +138,8 @@ Request:
 SYNTHESIS_INSTRUCTIONS = """\
 Below is what the sub-agents produced for the plan you made. The planning phase
 is over: **do not output JSON** and do not make a new plan or task list.
+Review and merge successful worker branches marked ready using branch.merge_branch
+unless the user wants to keep them separate. Verify the integration before reporting.
 
 Write the final answer for the user **in Korean**, as prose they can read as-is.
 If a task failed, say what failed and why rather than hiding it.
@@ -165,7 +170,10 @@ Something the results revealed still has to be done:
 
 Rules:
 - Same task format as the original plan: no `agent`, Korean `title`, English `prompt`,
-  optional `scope`, `verify` and `skill`. A plan-level `context` works here too
+  optional `scope`, `verify`, `skill` and `tier`. The default worker route is
+  the same tier and model as the lead. Configured tiers from lowest to highest:
+  %(routing_tiers)s.
+  A plan-level `context` works here too
   and is worth setting when the results named files the next tasks all need.
 - Ids already used, which you may name in `needs` but must not reuse:
   %(existing_ids)s
@@ -207,6 +215,7 @@ class PlanTask:
     # there is nothing to check, which is the honest state for a task whose
     # output is prose.
     verify: str = ""
+    tier: str = ""
 
 
 @dataclass(frozen=True)
@@ -254,6 +263,7 @@ def max_concurrency() -> int:
 def build_planning_prompt(prompt: str, limit: Optional[int] = None) -> str:
     return PLAN_INSTRUCTIONS % {
         "max_tasks": limit or max_tasks(),
+        "routing_tiers": ", ".join(load_routing_table().tiers),
         "max_context_files": MAX_CONTEXT_FILES,
         "prompt": prompt,
     }
@@ -290,6 +300,7 @@ def build_replan_prompt(
     )
     return REPLAN_INSTRUCTIONS % {
         "max_tasks": limit or max_tasks(),
+        "routing_tiers": ", ".join(load_routing_table().tiers),
         "existing_ids": ", ".join(existing_ids) or "(none)",
         "prompt": prompt,
         "results": rendered or "(no results)",
@@ -520,6 +531,7 @@ def parse_plan(
                 if isinstance(raw.get("verify"), str)
                 else "",
                 skill=_parse_skill(raw.get("skill")),
+                tier=raw["tier"].strip()[:64] if isinstance(raw.get("tier"), str) else "",
                 # Client-of-the-model data: an invented agent name would
                 # otherwise pick a subprocess that does not exist.
                 agent=agent if agent in AGENTS else "auto",

@@ -7,6 +7,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from apps.server.app.graph import CLI_INSTRUCTIONS_VERSION, build_graph
 from packages.adapters.base import AdapterEvent, AgentAdapter
+from packages.memory.conversation import load_conversation_context
 from packages.memory.embeddings import EmbeddingModel
 from packages.memory.rag import search_similar_turns, store_turn
 
@@ -494,3 +495,90 @@ async def test_old_cli_session_is_replaced_once_after_instruction_change(db_pool
 
     assert adapter.sessions == [None, None, "cli-sid-1"]
     assert "old turn" in adapter.prompts_seen[1]
+
+
+@pytest.mark.asyncio
+async def test_conversation_context_keeps_more_than_four_turns_and_restarts_after_compaction(db_pool):
+    class RecordingAdapter(FakeAdapter):
+        def __init__(self):
+            super().__init__([])
+            self.sessions = []
+
+        async def run_stream(self, prompt, session_id=None):
+            self.sessions.append(session_id)
+            async for event in super().run_stream(prompt, session_id):
+                yield event
+
+    class FastEmbedding:
+        def embed_one(self, _text):
+            return [1.0, *([0.0] * 383)]
+
+    embedding = FastEmbedding()
+    thread = "portable-conversation"
+    for index in range(6):
+        await store_turn(
+            db_pool, embedding, thread_id=thread, session_id=None,
+            prompt=f"Saved detail {index}", response=f"Confirmed {index}", cost_usd=None,
+        )
+    adapter = RecordingAdapter()
+    graph = build_graph(InMemorySaver())
+    config = {"configurable": {
+        "thread_id": thread, "adapter": adapter, "pool": db_pool,
+        "embedding_model": embedding, "transcript": Mock(),
+    }}
+    await graph.ainvoke({"prompt": "Continue", "agent": "claude"}, config=config)
+    assert all(f"Saved detail {index}" in adapter.prompts_seen[0] for index in range(6))
+    assert adapter.sessions == [None]
+
+    for index in range(7):
+        await store_turn(
+            db_pool, embedding, thread_id=thread, session_id=None,
+            prompt=f"Long detail {index}", response="좋은 정보 " * 480, cost_usd=None,
+        )
+    frames = [
+        frame async for frame in graph.astream(
+            {"prompt": "Continue after compaction", "agent": "claude"}, config=config, stream_mode="custom"
+        )
+    ]
+    assert adapter.sessions == [None, None]
+    assert "Earlier conversation (compressed excerpts)" in adapter.prompts_seen[-1]
+    assert "Saved detail 0" in adapter.prompts_seen[-1]
+    assert "Long detail 6" in adapter.prompts_seen[-1]
+    context = [frame["context"] for frame in frames if frame["type"] == "context"][-1]
+    assert context["compacted"] and context["summary_tokens"] > 0
+    assert context["recent_tokens"] + context["summary_tokens"] <= context["limit"]
+
+    restored = await load_conversation_context(db_pool, thread)
+    assert restored.checkpoint_through > 0
+    assert restored.meter() == context
+    await graph.ainvoke({"prompt": "Continue once more", "agent": "claude"}, config=config)
+    assert adapter.sessions[-1] == "cli-sid-1"
+
+
+@pytest.mark.asyncio
+async def test_native_context_overflow_retries_the_same_cli_with_conversation(db_pool):
+    class OverflowAdapter(FakeAdapter):
+        def __init__(self):
+            super().__init__([])
+            self.sessions = []
+
+        async def run_stream(self, prompt, session_id=None):
+            self.sessions.append(session_id)
+            if session_id:
+                yield AdapterEvent(type="error", text="context_length_exceeded", is_error=True)
+                return
+            async for event in super().run_stream(prompt, session_id):
+                yield event
+
+    adapter = OverflowAdapter()
+    graph = build_graph(InMemorySaver())
+    config = {"configurable": {
+        "thread_id": "native-context-overflow", "adapter": adapter, "pool": db_pool,
+        "embedding_model": EmbeddingModel(), "transcript": Mock(),
+    }}
+    await graph.ainvoke({"prompt": "Remember this detail", "agent": "claude"}, config=config)
+    result = await graph.ainvoke({"prompt": "Continue", "agent": "claude"}, config=config)
+
+    assert adapter.sessions == [None, "cli-sid-1", None]
+    assert "Remember this detail" in adapter.prompts_seen[-1]
+    assert result["response_text"] == "hi there"

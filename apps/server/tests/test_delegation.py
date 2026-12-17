@@ -1,4 +1,4 @@
-"""Lead-triggered workers use the worker ladder, including provider failover."""
+"""Lead-triggered workers use shared routing, including provider failover."""
 import asyncio
 from pathlib import Path
 
@@ -179,7 +179,7 @@ async def test_persistent_branch_reports_success_and_preserves_files(tmp_path, m
     assert frames[-1]["task"]["workspace_id"] == branch.id
 
 
-async def test_completed_worker_publishes_branch_progress_and_merge_result(tmp_path, monkeypatch):
+async def test_completed_worker_publishes_branch_progress_and_ready_commit(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     _routing(tmp_path, monkeypatch)
@@ -191,8 +191,8 @@ async def test_completed_worker_publishes_branch_progress_and_merge_result(tmp_p
     async def publish(branch_id, frame):
         branch_frames.append((branch_id, frame))
 
-    async def finish(*args):
-        return {"status": "merged", "detail": ""}
+    async def prepare(*args):
+        return {"status": "ready", "commit": "abc123"}
 
     result = await run_routed_task(
         "task", "prompt", worker_factory=lambda *args: FakeWorker("done"),
@@ -200,9 +200,10 @@ async def test_completed_worker_publishes_branch_progress_and_merge_result(tmp_p
         send=lambda frame: asyncio.sleep(0),
         create_task_branch=lambda title: asyncio.sleep(0, result=branch),
         save_branch_turn=lambda *args: asyncio.sleep(0),
-        finish_task_branch=finish, branch_send=publish,
+        prepare_task_branch=prepare, branch_send=publish,
     )
     assert result["status"] == "done"
+    assert "작업 커밋: abc123. 리드 검토 및 병합 대기." in result["output"]
     assert [frame["type"] for _, frame in branch_frames][0] == "prompt"
     assert [frame["type"] for _, frame in branch_frames][-1] == "result"
     assert all(branch_id == branch.id for branch_id, _ in branch_frames)
@@ -281,6 +282,31 @@ async def test_persistent_branch_reports_worker_failure(tmp_path, monkeypatch):
     assert saved[0][3]["status"] == "error"
 
 
+async def test_worker_failure_keeps_the_cli_error_before_an_empty_result(tmp_path, monkeypatch):
+    _routing(tmp_path, monkeypatch)
+
+    class ErrorThenResult(FakeWorker):
+        async def run_stream(self, prompt, session_id=None):
+            yield AdapterEvent(
+                type="error",
+                text="Variant unavailable for opencode/mimo-v2.6-flash-free: medium",
+                is_error=True,
+            )
+            yield AdapterEvent(type="result", text="", is_error=True)
+
+    async def send(frame):
+        return None
+
+    result = await run_routed_task(
+        "작업", "do it", worker_factory=lambda *args: ErrorThenResult(""),
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(),
+        native_agents={}, send=send,
+    )
+
+    assert result["status"] == "error"
+    assert "Variant unavailable" in result["error"]
+
+
 async def test_persistent_branch_keeps_history_on_cancellation(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -319,10 +345,10 @@ async def test_persistent_branch_keeps_history_on_cancellation(tmp_path, monkeyp
     assert frames[-1]["task"]["status"] == "error"
 
 
-async def test_delegation_uses_worker_route_and_shows_korean_title(tmp_path, monkeypatch):
+async def test_delegation_starts_at_lead_route_and_shows_korean_title(tmp_path, monkeypatch):
     rules = tmp_path / "routing.yaml"
-    rules.write_text("lead:\n  - agent: claude\nworkers:\n  default:\n"
-                     "    - agent: codex\n      model: gpt-6-sol\n")
+    rules.write_text("lead:\n  - agent: claude\n    tier: High\n"
+                     "  - agent: codex\n    model: gpt-6-sol\n    tier: Medium\n")
     monkeypatch.setenv("ANA_ROUTING_RULES", str(rules))
     seen = []
     built = []
@@ -342,23 +368,31 @@ async def test_delegation_uses_worker_route_and_shows_korean_title(tmp_path, mon
     result = await run_routed_task(
         "저장소 조회", "List my repositories", worker_factory=factory,
         workspace_dir=str(tmp_path), usage_tracker=FakeUsage(),
-        native_agents=tasks, send=send,
+        native_agents=tasks, send=send, parent_tier="High",
     )
 
-    assert seen == [("codex", "gpt-6-sol", str(tmp_path))]
-    assert result == {"status": "done", "output": "목록을 확인했습니다.", "agent": "codex"}
+    assert seen == [("claude", None, str(tmp_path))]
+    assert result == {"status": "done", "output": "목록을 확인했습니다.", "agent": "claude"}
     assert [frame["task"]["status"] for frame in frames] == ["running", "running", "done"]
     assert frames[-1]["task"]["title"] == "저장소 조회"
-    assert next(iter(tasks.values()))["model"] == "gpt-6-sol"
+    assert next(iter(tasks.values()))["model"] is None
+    assert frames[-1]["task"]["tier"] == "High"
+    override = await run_routed_task(
+        "별도 단계 조회", "List repositories", worker_factory=factory,
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(),
+        native_agents=tasks, send=send, parent_tier="High", tier="Medium",
+    )
+    assert override["agent"] == "codex"
+    assert frames[-1]["task"]["tier"] == "Medium"
     assert any(part.startswith("ANA_GATE_AGENT_ID=routed:")
                for part in built[0].command_prefix)
 
 
 async def test_delegated_worker_falls_back_after_auth_failure(tmp_path, monkeypatch):
     rules = tmp_path / "routing.yaml"
-    rules.write_text("lead:\n  - agent: claude\nworkers:\n  default:\n"
-                     "    - agent: codex\n      model: gpt-6-sol\n"
-                     "    - agent: kimi\n      model: kimi-code/k3\n")
+    rules.write_text("lead:\n"
+                     "  - agent: codex\n    model: gpt-6-sol\n"
+                     "  - agent: kimi\n    model: kimi-code/k3\n")
     monkeypatch.setenv("ANA_ROUTING_RULES", str(rules))
     seen = []
     frames = []
@@ -387,8 +421,8 @@ async def test_delegated_worker_falls_back_after_auth_failure(tmp_path, monkeypa
 
 async def test_delegated_output_masks_registered_secrets(tmp_path, monkeypatch):
     rules = tmp_path / "routing.yaml"
-    rules.write_text("lead:\n  - agent: claude\nworkers:\n  default:\n"
-                     "    - agent: codex\n")
+    rules.write_text("lead:\n"
+                     "  - agent: codex\n")
     monkeypatch.setenv("ANA_ROUTING_RULES", str(rules))
     frames = []
 
@@ -412,7 +446,7 @@ async def test_a_delegated_worker_that_goes_quiet_returns_what_it_did(tmp_path, 
     Now the wait ends when the worker stops reporting, and what it said goes
     back with the reason it stopped."""
     rules = tmp_path / "routing.yaml"
-    rules.write_text("lead:\n  - agent: claude\nworkers:\n  default:\n    - agent: codex\n")
+    rules.write_text("lead:\n  - agent: codex\n")
     monkeypatch.setenv("ANA_ROUTING_RULES", str(rules))
     monkeypatch.setenv("ANA_SUBAGENT_IDLE_TIMEOUT_SECONDS", "0.3")
     frames = []
@@ -479,12 +513,12 @@ def _repo(path):
 
 def _routing(tmp_path, monkeypatch):
     rules = tmp_path / "routing.yaml"
-    rules.write_text("lead:\n  - agent: claude\nworkers:\n  default:\n"
-                     "    - agent: codex\n      model: gpt-6-sol\n")
+    rules.write_text("lead:\n"
+                     "  - agent: codex\n    model: gpt-6-sol\n")
     monkeypatch.setenv("ANA_ROUTING_RULES", str(rules))
 
 
-async def test_a_delegated_worker_works_in_its_own_worktree_and_merges_back(
+async def test_a_delegated_worker_prepares_its_worktree_for_the_lead(
     tmp_path, monkeypatch
 ):
     _routing(tmp_path, monkeypatch)
@@ -514,14 +548,14 @@ async def test_a_delegated_worker_works_in_its_own_worktree_and_merges_back(
     assert seen and seen[0] != str(repo)
     assert ".ana/worktrees/" in seen[0].replace("\\", "/")
     assert result["status"] == "done"
-    # And the work is in the workspace once it finished.
-    assert (repo / "b.txt").read_text(encoding="utf-8") == "worker wrote this\n"
-    # The checkout itself is gone, and so is its branch.
-    assert not Path(seen[0]).exists()
-    assert "ana/" not in _git("branch", "--format=%(refname:short)", cwd=repo)
+    assert not (repo / "b.txt").exists()
+    assert (Path(seen[0]) / "b.txt").read_text(encoding="utf-8") == "worker wrote this\n"
+    commit = _git("rev-parse", "HEAD", cwd=seen[0])
+    assert commit in result["output"]
+    assert "리드 검토 및 병합 대기" in result["output"]
 
 
-async def test_a_conflicted_delegation_tells_the_lead_which_branch_holds_the_work(
+async def test_a_delegation_leaves_potential_conflicts_for_the_lead(
     tmp_path, monkeypatch
 ):
     _routing(tmp_path, monkeypatch)
@@ -550,7 +584,8 @@ async def test_a_conflicted_delegation_tells_the_lead_which_branch_holds_the_wor
 
     # The lead reads one string, so the branch has to be in it — otherwise it
     # answers the user as though the change had been applied.
-    assert "병합되지 못했습니다" in result["output"]
+    assert result["status"] == "done"
+    assert "리드 검토 및 병합 대기" in result["output"]
     assert "ana/" in result["output"]
     # The workspace is untouched and the work survives on its branch.
     assert (repo / "a.txt").read_text(encoding="utf-8") == "lead's version\n"

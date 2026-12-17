@@ -13,10 +13,12 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from packages.memory.rag import recent_turns, search_similar_turns, store_turn
+from packages.memory.conversation import CONTEXT_LIMIT, load_conversation_context
+from packages.memory.rag import search_similar_turns, store_turn
 from packages.orchestrator.breaker import (
     BreakerConfig,
     BreakerState,
+    Rung as FailoverRung,
     build_chain,
     enabled_chain,
     is_auth_failure,
@@ -28,7 +30,7 @@ from packages.orchestrator.breaker import (
 )
 from packages.governance.secrets import mask as mask_secrets
 from packages.observability.codex_usage import read_rate_limits as read_codex_rate_limits
-from packages.orchestrator import context as shared_context, verification, worktrees
+from packages.orchestrator import branches, context as shared_context, verification, worktrees
 from packages.observability.metrics import record_failover, record_subagent, record_turn
 from packages.observability.tracing import Tracer
 from packages.orchestrator.cooldown import (
@@ -36,11 +38,10 @@ from packages.orchestrator.cooldown import (
     shared as shared_cooldowns,
     usable,
 )
-from packages.orchestrator.handoff import build_handoff_prompt
 from packages.orchestrator.routing import (
     EFFORTS,
     LEAD,
-    WORKER,
+    RoutingDecision,
     decide,
     planning_effort,
     load_routing_table,
@@ -79,7 +80,7 @@ logger = logging.getLogger("ana.graph")
 
 # Resumed CLI sessions can retain an older system prompt even after the server
 # image changes. Bump this when lead permissions or instructions change.
-CLI_INSTRUCTIONS_VERSION = 3
+CLI_INSTRUCTIONS_VERSION = 6
 
 
 @contextlib.contextmanager
@@ -111,6 +112,8 @@ class GraphState(TypedDict):
     # backward compatibility with callers/tests that read it.
     session_ids: dict[str, Optional[str]]
     instruction_version: int
+    context_through: int
+    context_shortened_through: int
     # Which agent ran the previous turn in this thread; a mismatch with
     # `agent` is what triggers the handoff brief.
     last_agent: Optional[str]
@@ -321,7 +324,10 @@ async def _run_worker(
                 run.tokens += _tokens_from_usage(event.usage)
                 if event.is_error:
                     run.failed = True
-                    run.error = event.text
+                    if event.text:
+                        run.error = event.text
+                    elif not run.error:
+                        run.error = "CLI reported a failed turn"
             elif event.type == "usage":
                 run.tokens += _tokens_from_usage(event.usage)
             elif event.type == "tool" and event.raw and event.raw.get("tool"):
@@ -331,8 +337,10 @@ async def _run_worker(
                         await update
             elif event.type == "error":
                 run.failed = True
-                if not is_recoverable_failure(run.error):
-                    run.error = event.text or run.error
+                if event.text and not is_recoverable_failure(run.error):
+                    run.error = event.text
+                elif not run.error:
+                    run.error = event.text or "CLI exited with an error"
     finally:
         # The worker's subprocess must not outlive the fan-out, including when
         # the turn is cancelled mid-flight.
@@ -342,13 +350,10 @@ async def _run_worker(
 
 
 async def _work_the_task(
-    task, prompt, base_prompt, cwd, worker_route, worker_factory, writer,
+    task, prompt, base_prompt, cwd, routes, worker_factory, writer,
     *, card=None, tracker=None,
 ):
     """Runs one task's worker, re-dispatching once when ANA's own check fails.
-
-    Split out of the fan-out so the caller can wrap it in a `finally` that
-    always merges and removes the worktree.
 
     `card` is the live task record the browser is watching: the worker's
     narration is appended to it as it streams, and its gate-screened tool calls
@@ -357,15 +362,6 @@ async def _work_the_task(
     does instead of a bare final answer."""
     run = None
     checked = None
-    rungs = load_routing_table().rungs_for(WORKER)
-    selected = next(
-        (i for i, rung in enumerate(rungs)
-         if (rung.agent, rung.model) == (worker_route.agent, worker_route.model)),
-        -1,
-    )
-    # Same as the delegate path: a rung resting off a usage limit is skipped
-    # instead of asked once per task (packages/orchestrator/cooldown.py).
-    routes = usable([worker_route] + (rungs[selected + 1:] if selected >= 0 else []))
     cooldowns = shared_cooldowns()
     for attempt in range(verification.max_retries() + 1):
         for index, route in enumerate(routes):
@@ -392,6 +388,8 @@ async def _work_the_task(
                 key=task.id,
             )
             run.extras["agent"] = route.agent
+            if card is not None:
+                card["tier"] = route.tier
             if not run.model:
                 run.model = route.model
             combined = f"{run.error}\n{run.output}"
@@ -569,7 +567,7 @@ class _PlanningLimit(Exception):
 
 async def _plan_with_failover(configurable, agent, model, effort, writer, tracer, trace,
                               prompt, *, results=None, existing_ids=(), round_index=0,
-                              start_rung=None):
+                              start_rung=None, tier_chain=None):
     """Run planning on the lead ladder, carrying the chosen model into work."""
     # ANA_PLANNER_TIMEOUT_SECONDS is a *silence* budget, not a wall clock: a
     # lead that is still streaming its plan is working, and killing it at sixty
@@ -581,7 +579,7 @@ async def _plan_with_failover(configurable, agent, model, effort, writer, tracer
     except ValueError:
         per_model_timeout, total_timeout = 60.0, 600.0
     deadline = time.monotonic() + total_timeout
-    chain = enabled_chain(build_chain(agent, configurable.get("claude_auth_mode")))
+    chain = tier_chain or enabled_chain(build_chain(agent, configurable.get("claude_auth_mode")))
     start_index = next(
         (i for i, rung in enumerate(chain) if rung.label == start_rung), 0
     )
@@ -591,14 +589,16 @@ async def _plan_with_failover(configurable, agent, model, effort, writer, tracer
         if remaining <= 0:
             break
         rung = chain[index]
-        if rung.agent == agent:
+        if rung.tier:
+            rung_model, rung_effort = rung.model, rung.effort
+        elif rung.agent == agent:
             rung_model, rung_effort = model, effort
         else:
             rung_model, rung_effort = settings_for(rung.agent)
         try:
             adapter = _resolve_adapter(
                 configurable, rung.agent, rung.auth_mode,
-                model=rung_model, effort=planning_effort(rung.agent),
+                model=rung_model, effort=rung_effort if rung.tier else planning_effort(rung.agent),
             )
             try:
                 async with asyncio.timeout(min(per_model_timeout, remaining)) as limit:
@@ -634,7 +634,12 @@ async def _plan_with_failover(configurable, agent, model, effort, writer, tracer
             last_error = str(exc)
         except Exception as exc:  # noqa: BLE001 - an unavailable auth mode is skipped
             last_error = str(exc)
+        quota_limited = rung.tier and is_usage_limit(last_error)
+        if quota_limited:
+            shared_cooldowns().trip(rung.label, reason=last_error[:200])
         if index + 1 < len(chain):
+            if rung.tier and not quota_limited and chain[index + 1].tier != rung.tier:
+                break
             next_label = chain[index + 1].label
             _failover_frame(
                 writer,
@@ -702,6 +707,7 @@ class _TurnOutcome:
     # The model the CLI said it was running, when it said so.
     model: Optional[str] = None
     usage_limited: bool = False
+    used_tools: bool = False
     caught_exc: Optional[BaseException] = None
 
     @property
@@ -738,6 +744,8 @@ async def _stream_turn(
     saw_result = False
     try:
         async for event in adapter.run_stream(prompt, session_id=session_id):
+            if event.type in ("tool", "subagent"):
+                outcome.used_tools = True
             if event.type == "result" and event.session_id:
                 outcome.session_id = event.session_id
             if event.type == "text":
@@ -891,14 +899,14 @@ def _codex_home_of(adapter) -> Optional[str]:
     return env.get("CODEX_HOME")
 
 
-async def _store_turn_or_log(pool, embedding_model, **fields) -> None:
+async def _store_turn_or_log(pool, embedding_model, **fields) -> Optional[int]:
     """Stores the turn, and says so in the log when it cannot.
 
     The row is what a reopened conversation is made of. When writing it
     failed, the only sign was a transcript that came back empty — the reply
     had already been sent, so nothing else complained."""
     try:
-        await store_turn(pool, embedding_model, **fields)
+        return await store_turn(pool, embedding_model, **fields)
     except asyncio.CancelledError:
         # A cancelled task raises at the first await inside its own finally,
         # so this is where a turn is lost when something stops it between
@@ -910,6 +918,7 @@ async def _store_turn_or_log(pool, embedding_model, **fields) -> None:
         raise
     except Exception:  # noqa: BLE001 - the answer is already with the user
         logger.exception("failed to store turn on %s", fields.get("thread_id"))
+        return None
         raise
     else:
         logger.info(
@@ -943,15 +952,55 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     )
 
     last_agent = state.get("last_agent")
+    async def reject_tier(message: str) -> dict:
+        writer({"type": "error", "text": message, "is_error": True, "session_id": None})
+        await _store_turn_or_log(
+            pool, embedding_model, thread_id=thread_id, session_id=None,
+            prompt=mask_secrets(state["prompt"], configurable.get("secrets") or []),
+            response=message, cost_usd=None,
+            agent=last_agent or "claude",
+            meta={"error": message, "client_id": configurable.get("client_id") or ""},
+        )
+        return {"response_text": message}
+
     # Which CLI answers is a rule-set decision unless the client named one:
     # asking the user to pick on every message is a choice they cannot make
     # better than the rules can (packages/orchestrator/routing.py).
     usage_snapshot = usage_tracker.snapshot() if usage_tracker is not None else None
-    route = decide(state.get("agent"), role=WORKER if configurable.get("worker_branch") else LEAD,
-                   usage=usage_snapshot)
+    requested_agent = state.get("agent") or "auto"
+    table = load_routing_table()
+    requested_tier = configurable.get("tier") or ""
+    tier_chain = []
+    if requested_tier:
+        candidates = table.tier_candidates(requested_tier, LEAD, requested_agent, usage_snapshot)
+        auth_mode = configurable.get("claude_auth_mode")
+        tier_chain = [
+            FailoverRung(rung.agent, auth_mode if rung.agent == "claude" else None,
+                         model=rung.model, effort=rung.effort, tier=rung.tier)
+            for rung in candidates
+        ]
+        tier_chain = [rung for rung in tier_chain if not shared_cooldowns().resting(rung.label)]
+        if not tier_chain:
+            configured = any(rung.tier == requested_tier for rung in table.lead)
+            message = (
+                f"「{requested_tier}」 단계와 그 아래 단계에서 사용할 수 있는 CLI가 없습니다. "
+                + ("사용량 한도 또는 CLI 설정을 확인하세요." if configured else "라우팅 설정에서 단계별 CLI를 지정하세요.")
+            )
+            return await reject_tier(message)
+        first = tier_chain[0]
+        route = RoutingDecision(first.agent, first.model, first.effort,
+                                reason=f"{requested_tier} → {first.tier}" if requested_tier != first.tier else first.tier,
+                                tier=first.tier)
+    else:
+        route = decide(requested_agent, usage=usage_snapshot)
     agent = route.agent
-    lead_model = (configurable.get("preferred_model") or route.model
-                  if agent == configurable.get("preferred_agent") else route.model)
+    if gate_session is not None:
+        gate_session.current_tier = route.tier
+        gate_session.current_model = route.model
+        gate_session.current_effort = route.effort
+    lead_model = route.model
+    if not tier_chain and agent == configurable.get("preferred_agent"):
+        lead_model = configurable.get("preferred_model") or lead_model
     lead_effort = route.effort
     if not route.explicit:
         writer(
@@ -964,9 +1013,6 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 "model": lead_model,
             }
         )
-    adapter = _resolve_adapter(
-        configurable, agent, model=lead_model, effort=lead_effort
-    )
     refresh_cli_sessions = state.get("instruction_version") != CLI_INSTRUCTIONS_VERSION
     session_ids: dict[str, Optional[str]] = (
         {} if refresh_cli_sessions else dict(state.get("session_ids") or {})
@@ -983,28 +1029,17 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     if migrated_tapie_session:
         session_ids.pop("tapie", None)
 
-    # A fresh CLI session still needs recent conversation context, even when
-    # it is the same agent whose stale session was discarded.
-    is_handoff = last_agent is not None and (
-        last_agent != agent or refresh_cli_sessions
-        or (agent == "tapie" and migrated_tapie_session)
-    )
-    with tracer.span(trace, name="prompt.handoff" if is_handoff else "prompt.rag"):
-        if is_handoff:
-            # Handoff turn: the incoming CLI has no idea what the other one just
-            # did, so it gets the thread's actual recent turns instead of the
-            # similarity search. The two are deliberately not combined -- the
-            # handoff brief already carries this thread's context, and stacking
-            # semantically-matched turns on top of it only inflates a prompt that
-            # ends up as a single argv element (see _MAX_MATCH_FIELD_CHARS).
-            turns = await recent_turns(pool, thread_id=thread_id, limit=4)
-            augmented_prompt = build_handoff_prompt(
-                state["prompt"],
-                incoming_agent=agent,
-                previous_agent=last_agent,
-                turns=turns,
-            )
-        else:
+    with tracer.span(trace, name="prompt.context"):
+        conversation = await load_conversation_context(pool, thread_id)
+        conversation.compact(state["prompt"])
+        compacted_now = (
+            conversation.through > (state.get("context_through") or 0)
+            or conversation.shortened_through > (state.get("context_shortened_through") or 0)
+        )
+        writer({"type": "context", "context": conversation.meter(request=state["prompt"])})
+
+        augmented_prompt = state["prompt"]
+        if not conversation.recent and not conversation.summary:
             matches = await search_similar_turns(
                 pool, embedding_model, state["prompt"], limit=3
             )
@@ -1024,7 +1059,6 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     planning_failed_over = False
     planning_failover_reason = ""
     planning_rung = None
-    routed_agent = agent
     breaker_config: BreakerConfig = configurable.get("breaker_config") or BreakerConfig.from_env()
     breaker = BreakerState(
         rung_label=state.get("failover_rung"),
@@ -1045,18 +1079,19 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             (plan, agent, lead_model, lead_effort,
              planning_failed_over, planning_failover_reason, planning_rung) = await _plan_with_failover(
                 configurable, agent, lead_model, lead_effort, writer, tracer, trace,
-                state["prompt"],
+                conversation.attach(state["prompt"]),
                 start_rung=(breaker.rung_label if route.explicit
                             and breaker.active(breaker_config.cooldown_seconds) else None),
+                tier_chain=tier_chain,
             )
         except _PlanningLimit:
+            if tier_chain:
+                tier_chain = [rung for rung in tier_chain if not shared_cooldowns().resting(rung.label)]
+                if not tier_chain:
+                    return await reject_tier(f"「{requested_tier}」 단계와 그 아래 단계의 사용량 한도를 모두 소진했습니다.")
+                first = tier_chain[0]
+                agent, lead_model, lead_effort = first.agent, first.model, first.effort
             plan = Plan(note="계획을 건너뛰고 바로 답변합니다.")
-        if agent != routed_agent:
-            augmented_prompt = build_handoff_prompt(
-                state["prompt"], incoming_agent=agent,
-                previous_agent=last_agent or routed_agent,
-                turns=await recent_turns(pool, thread_id=thread_id, limit=4),
-            )
         writer(
             {
                 "type": "plan",
@@ -1089,9 +1124,6 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 )
 
             workspace_dir = configurable.get("workspace_dir")
-            # Per workspace, not per turn: two conversations open on the same
-            # folder merge into the same git index.
-            merge_lock = worktrees.merge_lock_for(workspace_dir or ".")
             # Read once, for the whole fan-out. The files the lead named are
             # excerpted here and put in front of every worker's instruction, so
             # five workers on the same job stop opening the same files to find
@@ -1118,15 +1150,26 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             cards = configurable.get("native_agents")
 
             async def run_worker(task, upstream=()):
-                # Workers do the actual work, so they get the worker ladder —
-                # and they share the thread's gate token, so every tool call
-                # they make is screened exactly like the lead's would be. What
-                # they no longer share is the *directory*: each gets its own
-                # git worktree when the workspace is a repository, so two
-                # tasks touching the same file cannot clobber each other.
-                worker_route = decide(
-                    task.agent, role=WORKER, usage=usage_snapshot
+                # Resolve the route against the actual lead that produced this
+                # round: a worker uses the same agent, model and tier unless its
+                # task names another tier. Each worker still gets an isolated
+                # worktree and gate scope.
+                lead_rung = next((rung for rung in tier_chain if rung.label == planning_rung), None)
+                lead_tier = (
+                    lead_rung.tier if lead_rung is not None else next((
+                        rung.tier for rung in tier_chain
+                        if rung.agent == agent and rung.model == lead_model
+                    ), route.tier)
                 )
+                worker_tier, candidates = table.delegation_routes(
+                    parent_tier=lead_tier, override=task.tier, preference=task.agent,
+                    usage=usage_tracker.snapshot() if usage_tracker is not None else usage_snapshot,
+                    parent_agent=agent, parent_model=lead_model, parent_effort=lead_effort,
+                )
+                worker_routes = usable(candidates)
+                if not worker_routes:
+                    raise RuntimeError(f"「{worker_tier or '기본 자동'}」에서 사용할 수 있는 하위 에이전트가 없습니다.")
+                worker_route = worker_routes[0]
                 create_branch = configurable.get("create_task_branch")
                 if create_branch and (upstream or task.needs):
                     raise RuntimeError(
@@ -1151,11 +1194,8 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                     if need in finished and need not in {r.task.id for r in upstream}
                 ]
                 base_prompt = shared_context.attach(
-                    build_handoff_prompt(
+                    conversation.attach(
                         build_task_prompt(task, carried + [r.as_dict() for r in upstream]),
-                        incoming_agent=worker_route.agent,
-                        previous_agent="lead",
-                        turns=await recent_turns(pool, thread_id=thread_id, limit=2),
                     ),
                     context_block,
                 )
@@ -1163,7 +1203,8 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 prompt = base_prompt
                 run = None
                 checked = None
-                merged = None
+                prepared = {}
+                record = {}
                 card = None
                 if cards is not None:
                     card = cards.setdefault(task.id, {
@@ -1171,6 +1212,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                         "title": task.title,
                         "agent": worker_route.agent,
                         "model": worker_route.model,
+                        "tier": worker_route.tier,
                         "status": "running",
                         "output": "",
                         "prompt": task.prompt,
@@ -1183,7 +1225,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                                 "is_error": False, "agent": worker_route.agent, "task": dict(card)})
                 try:
                     run, checked = await _work_the_task(
-                        task, prompt, base_prompt, cwd, worker_route, worker_factory, writer,
+                        task, prompt, base_prompt, cwd, worker_routes, worker_factory, writer,
                         card=card, tracker=activity,
                     )
                 finally:
@@ -1201,54 +1243,40 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                             try:
                                 await save(branch, task.prompt, output, record)
                             except Exception as exc:
+                                record["history_error"] = True
                                 if run is not None:
                                     run.error = f"{run.error or ''}\n브랜치 대화 저장 실패: {mask_secrets(str(exc), configurable.get('secrets') or [])}".strip()
-                    if tree is not None:
-                        # In `finally`: a worker that raised, or a turn the
-                        # user cancelled, used to leave its checkout and its
-                        # branch behind — one leaked worktree per failure,
-                        # accumulating in the workspace nobody asked to keep
-                        # them.
-                        try:
-                            merged = await worktrees.merge(
-                                tree, f"ANA {task.id}: {task.title}", lock=merge_lock
-                            )
-                        except Exception as exc:  # noqa: BLE001 - a merge that
-                            # cannot even run is reported, not swallowed: the
-                            # work is still on its branch and the user has to
-                            # be told which one.
-                            merged = worktrees.MergeResult(
-                                merged=False,
-                                reason=f"병합을 실행하지 못함: {exc}",
-                                branch=tree.branch,
-                            )
-                        # A conflicted branch is the only copy of that work, so
-                        # it outlives the worktree that made it. Removal itself
-                        # is best-effort: failing to tidy up must not turn a
-                        # finished task into a failed one.
-                        with contextlib.suppress(Exception):
-                            await worktrees.remove(
-                                tree, keep_branch=not merged.merged
-                            )
+                if run is not None and not run.failed and not (checked and checked.failed):
+                    try:
+                        prepare = configurable.get("prepare_task_branch")
+                        if branch is not None and prepare is not None:
+                            prepared = await prepare(branch, task.title, record)
+                        elif tree is not None:
+                            outcome = await branches.prepare_worktree(tree, f"ANA {task.id}: {task.title}")
+                            prepared = {"status": outcome.status, "detail": outcome.detail, "commit": outcome.commit}
+                    except Exception as exc:
+                        prepared = {"status": "failed", "detail": str(exc)}
+                    if prepared and prepared["status"] not in ("ready", "empty"):
+                        run.failed = True
+                        run.error = f"작업 브랜치 준비 실패: {prepared.get('detail') or prepared['status']}"
                 if run is not None and run.output:
                     # Masked before it goes anywhere: the next task's prompt,
                     # the synthesis, the transcript and the turns table all
                     # read this string.
                     run.output = mask_secrets(run.output, configurable.get("secrets") or [])
-                if branch is not None and run is not None:
-                    notice = f"[ANA] 작업 브랜치: {branch.branch} (워크스페이스: {branch.id}). 변경 사항은 자동 병합되지 않았습니다."
+                if run is not None and (branch is not None or tree is not None):
+                    branch_name = branch.branch if branch is not None else tree.branch
+                    workspace_id = branch.id if branch is not None else ""
+                    release = configurable.get("release_task_branch")
+                    if branch is not None and release is not None:
+                        release(branch.path)
+                    notice = branches.task_branch_notice(branch_name, workspace_id, prepared)
                     run.output = f"{run.output or ''}\n\n{notice}".strip()
-                    run.extras["branch"] = branch.branch
-                    run.extras["workspace_id"] = branch.id
+                    run.extras["branch"] = branch_name
+                    if workspace_id:
+                        run.extras["workspace_id"] = workspace_id
                 if checked is not None and run is not None:
                     run.extras["verification"] = checked.as_dict()
-                if merged is not None and run is not None:
-                    run.extras["merge"] = {
-                        "merged": merged.merged,
-                        "empty": merged.empty,
-                        "branch": merged.branch,
-                        "reason": merged.reason,
-                    }
                 if card is not None and run is not None:
                     # Carried onto the task result, so the record survives the
                     # turn: the card itself is cleared when the next one starts.
@@ -1306,9 +1334,10 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 (follow_up, agent, lead_model, lead_effort,
                  replan_failed_over, replan_reason, planning_rung) = await _plan_with_failover(
                     configurable, agent, lead_model, lead_effort, writer, tracer, trace,
-                    state["prompt"], results=[r.as_dict() for r in results],
+                    conversation.attach(state["prompt"]), results=[r.as_dict() for r in results],
                     existing_ids=sorted(planned_ids), round_index=round_index + 1,
                     start_rung=planning_rung,
+                    tier_chain=tier_chain,
                 )
                 planning_failed_over = planning_failed_over or replan_failed_over
                 planning_failover_reason = replan_reason or planning_failover_reason
@@ -1334,10 +1363,9 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 )
 
             subagent_results = [r.as_dict() for r in results]
-            # Per-task checks each passed on their own branch. This is the one
-            # that catches two of them being fine separately and broken
-            # together — run once, on the merged tree.
-            if plan.verify and workspace_dir and not configurable.get("create_task_branch"):
+            # The lead runs the integration check after merging isolated work.
+            isolated = any(result.get("branch") for result in subagent_results)
+            if plan.verify and workspace_dir and not isolated:
                 turn_check = await verification.verify(plan.verify, workspace_dir)
                 writer(
                     {
@@ -1370,6 +1398,8 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             # prompt the normal (failover-protected) turn loop below runs.
             _status(writer, "synthesizing", agent)
             augmented_prompt = build_synthesis_prompt(state["prompt"], subagent_results)
+            if plan.verify and isolated:
+                augmented_prompt += f"\nRun this integration check after merging: {plan.verify}"
         elif plan.mode == EXECUTE:
             lead_execution_scope = plan.scope
             augmented_prompt += (
@@ -1379,7 +1409,10 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 "The gate also applies its normal rules. Answer the user in Korean."
             )
 
-    if refresh_cli_sessions or (agent == "tapie" and migrated_tapie_session):
+    if (
+        refresh_cli_sessions or compacted_now or (last_agent and last_agent != agent)
+        or (agent == "tapie" and migrated_tapie_session)
+    ):
         session_id = None
     elif agent in session_ids:
         session_id = session_ids[agent]
@@ -1396,7 +1429,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     total_tokens = state.get("total_tokens") or 0
 
     preferred_mode = configurable.get("claude_auth_mode")
-    chain = enabled_chain(build_chain(agent, preferred_mode))
+    chain = tier_chain or enabled_chain(build_chain(agent, preferred_mode))
 
     # A thread that already crossed its budget starts one rung down instead of
     # spending another turn proving the limit is still there.
@@ -1409,7 +1442,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     )
     tried: list[str] = []
     start_index = 0
-    if planning_rung and planning_failed_over:
+    if planning_rung and (tier_chain or planning_failed_over):
         for index, rung in enumerate(chain):
             if rung.label == planning_rung:
                 start_index = index
@@ -1429,6 +1462,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     turn_tokens = 0
     cost_usd = None
     for_error_text = ""
+    tier_exhausted = False
     caught_exc: Optional[BaseException] = None
     used_rung = chain[start_index]
     failed_over = planning_failed_over or start_index > 0
@@ -1449,25 +1483,15 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
         for rung in chain[start_index:]:
             tried.append(rung.label)
             used_rung = rung
-            if rung.agent != agent:
-                # Changing CLI mid-turn is a handoff like any other: the
-                # incoming one has none of this thread's context.
-                turns = await recent_turns(pool, thread_id=thread_id, limit=4)
-                attempt_prompt = build_handoff_prompt(
-                    augmented_prompt,
-                    incoming_agent=rung.agent,
-                    previous_agent=agent,
-                    turns=turns,
-                )
-                attempt_session_id = session_ids.get(rung.agent)
-            else:
-                attempt_prompt = augmented_prompt
-                attempt_session_id = session_id
+            attempt_session_id = session_id if rung.agent == agent else None
+            attempt_prompt = augmented_prompt if attempt_session_id else conversation.attach(augmented_prompt)
 
             # Each rung brings its own model: the one picked for the rung that
             # just failed is meaningless to another CLI ("fable" is not a Codex
             # model, and passing it makes the retry fail for a new reason).
-            if rung.agent == agent:
+            if rung.tier:
+                rung_model, rung_effort = rung.model, rung.effort
+            elif rung.agent == agent:
                 rung_model, rung_effort = lead_model, lead_effort
             else:
                 rung_model, rung_effort = settings_for(rung.agent)
@@ -1484,6 +1508,8 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 # mode needs a key that may not be configured. Skip to the next
                 # one instead of ending the turn on a setup problem.
                 skip_to = next_rung(chain, tried)
+                if rung.tier and skip_to is not None and skip_to.tier != rung.tier:
+                    skip_to = None
                 if skip_to is None:
                     caught_exc = exc
                     break
@@ -1499,29 +1525,48 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                     blocks=_timeline_blocks(configurable),
                 )
                 continue
-            # Held in a name the finally block can still read if this attempt
-            # is cancelled mid-stream.
-            outcome = _TurnOutcome(session_id=attempt_session_id)
-            in_flight = outcome
             if gate_session is not None:
                 gate_session.current_agent = rung.agent
-            with tracer.span(
-                trace, name=f"cli.{rung.label}", metadata={"resumed": bool(attempt_session_id)}
-            ):
-                await _stream_turn(
-                    adapter,
-                    outcome=outcome,
-                    prompt=attempt_prompt,
-                    agent=rung.agent,
-                    session_id=attempt_session_id,
-                    writer=writer,
-                    base_cost_usd=total_cost_usd,
-                    base_tokens=total_tokens + turn_tokens,
-                    rate_limit_utilization=breaker_config.rate_limit_utilization,
-                    usage_tracker=usage_tracker,
-                    timeline=configurable.get("timeline"),
-                    native_agents=configurable.get("native_agents"),
-                )
+                gate_session.current_model = rung_model
+                gate_session.current_effort = rung_effort
+                gate_session.current_tier = rung.tier or (route.tier if rung.agent == route.agent else "")
+            while True:
+                # Also read in finally if this attempt is cancelled mid-stream.
+                outcome = _TurnOutcome(session_id=attempt_session_id)
+                in_flight = outcome
+                with tracer.span(
+                    trace, name=f"cli.{rung.label}", metadata={"resumed": bool(attempt_session_id)}
+                ):
+                    await _stream_turn(
+                        adapter,
+                        outcome=outcome,
+                        prompt=attempt_prompt,
+                        agent=rung.agent,
+                        session_id=attempt_session_id,
+                        writer=writer,
+                        base_cost_usd=total_cost_usd,
+                        base_tokens=total_tokens + turn_tokens,
+                        rate_limit_utilization=breaker_config.rate_limit_utilization,
+                        usage_tracker=usage_tracker,
+                        timeline=configurable.get("timeline"),
+                        native_agents=configurable.get("native_agents"),
+                    )
+                error = (outcome.error_text or str(outcome.caught_exc or "")).lower()
+                if (
+                    not attempt_session_id or outcome.response_text or outcome.used_tools
+                    or not any(message in error for message in (
+                        "context_length_exceeded", "context window exceeded",
+                        "exceeds the context window", "maximum context length", "prompt is too long",
+                    ))
+                ):
+                    break
+                # A native session can also hit its provider window because of
+                # tool output. Retry once with only ANA's portable conversation.
+                turn_tokens += outcome.turn_tokens
+                conversation.compact(augmented_prompt, budget=CONTEXT_LIMIT // 2)
+                writer({"type": "context", "context": conversation.meter(request=state["prompt"])})
+                attempt_prompt = conversation.attach(augmented_prompt)
+                attempt_session_id = None
 
             response_text = outcome.response_text
             turn_model = outcome.model or turn_model
@@ -1534,8 +1579,6 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 session_ids[rung.agent] = outcome.session_id
 
             if not outcome.failed:
-                if outcome.result_payload is not None:
-                    writer(outcome.result_payload)
                 break
 
             # Logged because this decision is invisible from the outside and
@@ -1565,6 +1608,14 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 or outcome.usage_limited
                 or is_auth_failure(outcome.error_text)
             ) else None
+            if rung.tier:
+                if outcome.usage_limited:
+                    shared_cooldowns().trip(rung.label, reason=(outcome.error_text or "")[:200])
+                    if follow_up is None:
+                        tier_exhausted = True
+                        for_error_text = f"「{requested_tier}」 단계와 그 아래 단계의 사용량 한도를 모두 소진했습니다."
+                elif not (is_auth_failure(outcome.error_text) and follow_up and follow_up.tier == rung.tier):
+                    follow_up = None
             if follow_up is None:
                 # Either an ordinary failure (report it as-is) or the chain is
                 # exhausted (nothing left to try). Either way this attempt was
@@ -1598,6 +1649,8 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             for_error_text = ""
             response_text = ""  # never retain the failed CLI's partial answer
     finally:
+        context_through = conversation.through
+        context_shortened_through = conversation.shortened_through
         logger.info(
             "turn on %s ending: %d characters of answer, error=%s",
             thread_id, len(response_text or ""), bool(for_error_text or caught_exc),
@@ -1617,6 +1670,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             # keep the cause. Preserve any partial answer before the notice.
             failure_reason = reason
             notice = (
+                for_error_text if tier_exhausted else
                 "인증 오류로 요청을 완료하지 못했습니다. 다른 모델도 사용할 수 있는지 확인해 주세요."
                 if is_auth_failure(reason) else
                 "요청을 완료하지 못했습니다. 서버 오류 기록을 확인해 주세요."
@@ -1656,7 +1710,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             # database row with it, and the conversation lost the turn it had
             # just answered. The row is what a reopened conversation is made
             # of; the file is a copy beside the work.
-            await _store_turn_or_log(
+            turn_id = await _store_turn_or_log(
                 pool, embedding_model,
                 thread_id=thread_id, session_id=session_id,
                 prompt=state["prompt"], response=final_response, cost_usd=cost_usd,
@@ -1668,6 +1722,9 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 meta={
                     "client_id": configurable.get("client_id"),
                     "internal_turn": bool(configurable.get("internal_turn")),
+                    **({"context_checkpoint": {
+                        "through": conversation.through, "summary": conversation.summary,
+                    }} if conversation.through > conversation.checkpoint_through else {}),
                     "rung": used_rung.label,
                     "model": turn_model,
                     # Present only on a failed turn; see failure_reason above.
@@ -1680,6 +1737,9 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                     "blocks": configurable["timeline"].blocks if configurable.get("timeline") else [],
                 },
             )
+            if turn_id is not None:
+                conversation.add(turn_id, used_rung.agent, state["prompt"], final_response)
+                writer({"type": "context", "context": conversation.meter()})
             try:
                 transcript.append(
                     session_id=session_id or "", prompt=state["prompt"],
@@ -1742,11 +1802,15 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     total_tokens += turn_tokens + subagent_tokens
 
     session_ids[used_rung.agent] = session_id
+    if in_flight is not None and not in_flight.failed and in_flight.result_payload is not None:
+        writer(in_flight.result_payload)
 
     return {
         "session_id": session_id,
         "session_ids": session_ids,
         "instruction_version": CLI_INSTRUCTIONS_VERSION,
+        "context_through": context_through,
+        "context_shortened_through": context_shortened_through,
         "agent": used_rung.agent,
         "last_agent": used_rung.agent,
         "response_text": final_response,

@@ -23,6 +23,7 @@ from packages.orchestrator.handoff import AGENTS, DEFAULT_AGENT
 AUTO = "auto"
 LEAD = "lead"
 WORKER = "worker"
+DEFAULT_TIERS = ("Low", "Medium", "High", "Extra", "Max")
 
 # Each CLI has its own vocabulary for how hard to think, and neither accepts
 # the other's: `claude --effort` takes these five, while Codex takes a
@@ -70,6 +71,7 @@ class Rung:
     # None means "no limit": the last rung, where everything lands.
     window: Optional[str] = None
     limit: Optional[float] = None
+    tier: str = ""
 
     @property
     def label(self) -> str:
@@ -84,6 +86,7 @@ class RoutingDecision:
     reason: str = ""
     # True when the client named the agent and the ladder was not consulted.
     explicit: bool = False
+    tier: str = ""
 
     @property
     def label(self) -> str:
@@ -120,28 +123,117 @@ def allowed_agents() -> set[str]:
 
 
 class ModelLadder:
-    def __init__(self, lead: list[Rung], workers: dict[str, list[Rung]]):
+    def __init__(self, lead: list[Rung], workers: dict[str, list[Rung]], tiers=DEFAULT_TIERS):
         self.lead = lead or [Rung(agent=DEFAULT_AGENT)]
         self.workers = workers or {}
+        self.tiers = tuple(tiers)
 
     @classmethod
     def from_yaml(cls, path: os.PathLike | str) -> "ModelLadder":
         raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
         if not isinstance(raw, dict) or not isinstance(raw.get("lead"), list) or not raw["lead"]:
             raise ValueError("routing rules require a non-empty lead ladder")
-        return cls(
+        tiers = raw.get("tiers", list(DEFAULT_TIERS))
+        if not isinstance(tiers, list) or not tiers or any(
+            not isinstance(name, str) or not name.strip() or len(name.strip()) > 64 for name in tiers
+        ):
+            raise ValueError("tiers must contain at least one name of up to 64 characters")
+        tiers = [name.strip() for name in tiers]
+        if len(tiers) != len(set(tiers)):
+            raise ValueError("tier names must be unique")
+        ladder = cls(
             lead=_parse_rungs(raw.get("lead"), "lead"),
             workers={
                 name: _parse_rungs(rungs, f"workers.{name}")
                 for name, rungs in (raw.get("workers") or {}).items()
             },
+            tiers=tiers,
         )
+        for rungs in (ladder.lead, *ladder.workers.values()):
+            if unknown := {rung.tier for rung in rungs if rung.tier and rung.tier not in tiers}:
+                raise ValueError(f"unknown tiers: {', '.join(sorted(unknown))}")
+        return ladder
 
     def rungs_for(self, role: str, preference: Optional[str] = None) -> list[Rung]:
         if role == LEAD:
             return self.lead
         by_name = self.workers.get(preference or "default") or self.workers.get("default")
         return by_name or self.lead
+
+    def tier_candidates(
+        self, tier: str, role: str, preference: str, usage: Optional[dict],
+    ) -> list[Rung]:
+        allowed = allowed_agents()
+        if tier not in self.tiers:
+            return []
+        rungs = self.rungs_for(role)
+        result = []
+        for name in reversed(self.tiers[:self.tiers.index(tier) + 1]):
+            candidates = [
+                rung for rung in rungs
+                if rung.tier == name and rung.agent in allowed
+                and (rung.window is None or rung.limit is None
+                     or _window_utilization(usage, rung.agent, rung.window) < rung.limit)
+            ]
+            result.extend(sorted(candidates, key=lambda rung: name == tier and rung.agent != preference))
+        return result
+
+    def delegation_routes(
+        self, *, parent_tier: str, override: str, usage: Optional[dict],
+        preference: str = AUTO, parent_agent: str = "",
+        parent_model: Optional[str] = None, parent_effort: Optional[str] = None,
+    ) -> tuple[str, list[Rung]]:
+        """Use the shared ladder, starting on the same tier as the lead.
+
+        When the caller names the lead's concrete route, that exact agent,
+        model and effort comes first so a delegated worker is the same model
+        as the lead. Lower tiers remain the fallback once its window is spent.
+        """
+        if override and override not in self.tiers:
+            raise ValueError(f"「{override}」 단계가 라우팅 설정에 없습니다.")
+        tier = override
+        if not tier and parent_tier in self.tiers:
+            tier = parent_tier
+        allowed = allowed_agents()
+        parent = None
+        if not override and parent_agent and parent_agent in allowed:
+            configured = next((
+                rung for rung in self.lead
+                if rung.agent == parent_agent and rung.model == parent_model
+                and (not rung.tier or not tier or rung.tier == tier)
+            ), None)
+            if configured is not None:
+                if (configured.window is None or configured.limit is None
+                        or _window_utilization(usage, configured.agent, configured.window) < configured.limit):
+                    parent = configured
+            else:
+                parent = Rung(agent=parent_agent, model=parent_model,
+                              effort=parent_effort, tier=tier)
+        rows = [rung for rung in self.lead if rung.agent in allowed]
+        if tier:
+            levels = self.tiers[:self.tiers.index(tier) + 1]
+            candidates = self.tier_candidates(tier, LEAD, preference, usage)
+            if parent is not None:
+                candidates = [parent, *(rung for rung in candidates if rung != parent)]
+            if candidates or override or any(rung.tier in levels for rung in self.lead):
+                return tier, candidates
+            # An older configuration may have no named rules at this level.
+            # Its unassigned rules are still available through shared auto routing.
+            rows = [rung for rung in rows if not rung.tier]
+        if not rows:
+            return tier, []
+        if parent is not None:
+            rows = [parent, *(rung for rung in rows if rung != parent)]
+            return tier, rows
+        preferred = next((index for index, rung in enumerate(rows) if rung.agent == preference), None)
+        if preferred is not None and not tier:
+            return tier, rows[preferred:]
+        eligible = next((
+            index for index, rung in enumerate(rows)
+            if rung.window is None or rung.limit is None
+            or _window_utilization(usage, rung.agent, rung.window) < rung.limit
+        ), len(rows) - 1)
+        return tier, rows[eligible:]
 
     def choose(
         self,
@@ -167,6 +259,7 @@ class ModelLadder:
                     model=rung.model,
                     effort=rung.effort,
                     reason="마지막 단계",
+                    tier=rung.tier,
                 )
             spent = _window_utilization(usage, rung.agent, rung.window)
             if spent < rung.limit:
@@ -175,15 +268,17 @@ class ModelLadder:
                     model=rung.model,
                     effort=rung.effort,
                     reason=f"{rung.window} {spent:.0%} < {rung.limit:.0%}",
+                    tier=rung.tier,
                 )
         last = rungs[-1]
         return RoutingDecision(
-            agent=last.agent, model=last.model, effort=last.effort, reason="모든 단계 소진"
+            agent=last.agent, model=last.model, effort=last.effort, reason="모든 단계 소진", tier=last.tier
         )
 
 
 def _parse_rungs(raw, where: str) -> list[Rung]:
     rungs: list[Rung] = []
+    tier_agents: set[tuple[str, str]] = set()
     for entry in raw or []:
         if not isinstance(entry, dict):
             continue
@@ -195,6 +290,14 @@ def _parse_rungs(raw, where: str) -> list[Rung]:
         limit = until.get("utilization")
         effort = entry.get("effort") or None
         model = entry.get("model") or None
+        tier = entry.get("tier") or ""
+        if not isinstance(tier, str) or len(tier.strip()) > 64:
+            raise ValueError(f"{where}: tier must be a name of at most 64 characters")
+        tier = tier.strip()
+        if tier and (tier, agent) in tier_agents:
+            raise ValueError(f"{where}: each CLI can appear only once per tier ({tier}: {agent})")
+        if tier:
+            tier_agents.add((tier, agent))
         if agent == "tapie":
             # Existing TAPIE YAML may name Claude models, efforts and dollar
             # windows. AI Route has its own model catalog and credit limits.
@@ -219,6 +322,7 @@ def _parse_rungs(raw, where: str) -> list[Rung]:
                 effort=effort,
                 window=window if window else None,
                 limit=float(limit) if isinstance(limit, (int, float)) else None,
+                tier=tier,
             )
         )
     return rungs
@@ -320,6 +424,7 @@ def decide(
                     effort=rung.effort,
                     reason="사용자 지정",
                     explicit=True,
+                    tier=rung.tier,
                 )
         return RoutingDecision(agent=requested_agent, reason="사용자 지정", explicit=True)
     return ladder.choose(role, usage=usage, preference=preference)

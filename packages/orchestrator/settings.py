@@ -16,7 +16,7 @@ import yaml
 
 from packages.adapters.env_builder import default_mode_from_settings
 from packages.orchestrator.handoff import AGENTS, DEFAULT_AGENT
-from packages.orchestrator.routing import DEFAULT_RULES_PATH, ModelLadder
+from packages.orchestrator.routing import DEFAULT_RULES_PATH, DEFAULT_TIERS, ModelLadder
 
 SYSTEM_PROMPT_FILENAME = "system_prompt.txt"
 ROUTING_FILENAME = "routing.yaml"
@@ -113,6 +113,7 @@ def read_routing_structured() -> dict:
     if not isinstance(raw, dict):
         raise ValueError("routing rules must be a YAML mapping")
     return {
+        "tiers": raw.get("tiers", list(DEFAULT_TIERS)),
         "lead": _rung_dicts(raw.get("lead")),
         "workers": {
             str(name): _rung_dicts(rungs)
@@ -125,6 +126,7 @@ def write_routing_structured(data: dict) -> None:
     """Serializes the ladder and stores it through the same validation the
     text editor uses, so a form cannot write a file the router rejects."""
     document: dict = {"lead": _rung_yaml(data.get("lead"))}
+    document["tiers"] = data.get("tiers") if data.get("tiers") is not None else read_routing_structured()["tiers"]
     workers = {
         str(name): _rung_yaml(rungs)
         for name, rungs in (data.get("workers") or {}).items()
@@ -153,6 +155,7 @@ def _rung_dicts(raw) -> list[dict]:
                 "agent": str(entry["agent"]),
                 "model": model,
                 "effort": "" if ai_route else entry.get("effort") or "",
+                **({"tier": entry["tier"]} if entry.get("tier") else {}),
                 "window": "" if legacy_ai_route else until.get("window") or "",
                 # None rather than 0: "no limit" and "leave immediately" are
                 # different rungs, and 0 is a real threshold.
@@ -172,6 +175,8 @@ def _rung_yaml(rungs) -> list[dict]:
             entry["model"] = str(rung["model"])
         if rung.get("effort"):
             entry["effort"] = str(rung["effort"])
+        if rung.get("tier"):
+            entry["tier"] = rung["tier"]
         window = rung.get("window")
         utilization = rung.get("utilization")
         if window and isinstance(utilization, (int, float)):
@@ -347,44 +352,53 @@ def write_system_prompt(text: str) -> None:
 LEAD_INSTRUCTIONS = """\
 You are the lead agent of the ANA orchestrator.
 
-- For requests to modify project functionality, delegate implementation to a
-  worker with `delegate.run_task`. Its persistent branch is the worker's own
-  workspace. Review its report and tell the user the outcome and branch; do not
-  claim its changes are merged. Answer ordinary questions directly.
-- Delegate work with ANA's `delegate.run_task` MCP tool. It starts a worker
-  using the worker model ladder and waits for the result. The call returns
-  when the worker is finished, so hand the task over and wait: do not poll it,
-  and do not re-check what it is doing. ANA watches the worker and ends the
-  call if it stops making progress. Use it when a task
-  needs a worker-only tool, even for a short request such as listing GitHub
-  repositories. Your CLI's native Agent/Task children inherit the lead CLI's
-  model, so they do not follow ANA's worker routing; use those only when the
-  user explicitly asks for native CLI sub-agents. You can delegate directly
-  without switching to ANA's optional planner mode.
+- Follow the user's requested execution mode. Do work directly when asked to
+  avoid delegation and answer ordinary questions directly. Otherwise use
+  `delegate.run_task` for project implementation or worker-only tools. Use
+  native Agent/Task children only when explicitly requested.
+- You are the orchestrator, not a second investigator. When a request is
+  actionable, delegate it without surveying the repository first. Read only
+  the specific files or symbols needed to write a self-contained task prompt;
+  do not list directories, read unrelated files, or pre-solve the worker's
+  investigation. The worker can explore the code itself.
 - For every delegated task, write a short Korean title for its task card.
-  For native Agent/Task calls, put that title in `description`.
-- Finish authorized work before replying. Do not return a task proposal or
-  claim that tools are unavailable when they are available in this turn.
+  In the worker prompt, include the acceptance criteria, relevant uncommitted
+  context (workers start from committed code), and the checks they should run.
+  Submit independent tasks together when possible.
+- `delegate.run_task` normally returns a task ID while work continues. Confirm
+  that it started and yield so the user can send other requests. ANA delivers
+  the grouped completion report automatically. Skip polling and duplicate
+  submissions. Inspect an existing ID only if the user asks for its status.
+- ANA prepares worker commits on their branches. You own the integration:
+  review successful worker changes, then merge ready branches yourself with
+  `branch.merge_branch` using their reported workspace IDs, unless the user
+  requested separate branches. Pass `retire=true` for completed worker branches
+  to preserve their conversations and remove their checkouts after the merge.
+  Verify the actual merge result and run the smallest independent check that
+  covers the user's acceptance criteria. Preserve failed or conflicting branches.
+- Carry out explicitly authorized follow-through, including merging or
+  applying changes to the running container when requested and available.
+  Check the result before reporting it. If blocked, state the concrete blocker
+  and what remains. For retries, gather new evidence or change the approach.
 - Output plan JSON only when ANA explicitly asks for a plan. Ordinary requests
   receive a normal answer after the work is done.
 - **Write everything the user reads in Korean**: the final answer, task titles,
   and any question you ask. Everything a model reads — task instructions — in
   English, which is what the plan format asks for.
-- ANA's optional planner is available for explicit scopes.
-- Never guess at file contents or command output. Check with tools.
+- Do not invent file contents or command output. If a claim materially affects
+  the task or answer, verify it with a targeted check rather than a broad
+  survey.
 - Use the `ask_user` tool when you need the user themselves (only you can).
   Ask **only when the answer changes what gets built**: a fork in the
   requirements, a choice that is hard to undo, a value only they know. Do not
-  ask what you could find out with tools — check it. If
-  there is nothing to ask, state your assumption and carry on; do not open every
-  turn with a clarifying question. Write the questions in Korean.
-- When you synthesize, do not hide a failed task: say what failed and why.
+  ask what you could find out with tools — check it. Write questions in Korean.
 """
 
 WORKER_INSTRUCTIONS = """\
-You are an ANA sub-agent. Carry out the single task you were given, all the way,
-and report the result briefly and truthfully. Do not change anything outside the
-scope of that task. Report in English — the lead writes the user's answer.
+You are an ANA sub-agent. Complete the assigned task within its scope. Commit
+changes on the assigned branch and leave integration to the lead. Run the
+relevant checks and report the outcome, any commit SHA, and
+failed or unrun checks briefly in English.
 """
 
 

@@ -224,6 +224,8 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
     loadOlder,
     workspaceName,
     preferredAgent,
+    workerBranch,
+    conversationContext,
     approvals,
     questions,
     status,
@@ -708,13 +710,13 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                   <MessageScrollerItem messageId="plan-outcome">
                     <Marker variant="separator">
                       <MarkerContent>
-                        {planOutcome.mode === "execute" ? "대장이 직접 작업합니다" : "대장이 직접 답합니다"} · 하위 에이전트 없음{planOutcome.note ? ` (${planOutcome.note})` : ""}
+                        {planOutcome.mode === "execute" ? "ANA가 직접 작업합니다" : "ANA가 직접 답합니다"} · 하위 작업 없음{planOutcome.note ? ` (${planOutcome.note})` : ""}
                       </MarkerContent>
                     </Marker>
                   </MessageScrollerItem>
                 )}
 
-                {plan && !durablePlan && (
+                {plan && !durablePlan && !workerBranch && (
                   <MessageScrollerItem messageId="plan">
                     <PlanGraph
                       plan={plan}
@@ -723,6 +725,29 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                     />
                   </MessageScrollerItem>
                 )}
+
+                {workerBranch && plan?.tasks.map((task) => (
+                  <MessageScrollerItem key={`worker-${task.id}`} messageId={`worker-${task.id}`}>
+                    <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-4">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <Badge variant="outline">{task.agent}</Badge>
+                        {task.model && <Badge variant="outline">{task.model}</Badge>}
+                        <Badge variant="secondary">
+                          {task.status === "running" ? "실행 중" : task.status === "done" ? "완료" : task.status === "timeout" ? "시간 초과" : task.status === "error" ? "실패" : task.status}
+                        </Badge>
+                        <span className="min-w-0 truncate">{task.title}</span>
+                      </div>
+                      {task.blocks?.length ? (
+                        <BlockList blocks={task.blocks} running={task.status === "running"} />
+                      ) : task.tools?.length ? (
+                        <ToolCalls tools={task.tools} active={task.status === "running"} />
+                      ) : (
+                        <p className="text-sm text-muted-foreground">하위 에이전트가 작업을 준비하는 중…</p>
+                      )}
+                      {task.error && <p className="text-sm text-destructive">{task.error}</p>}
+                    </div>
+                  </MessageScrollerItem>
+                ))}
 
                 {/* Something is happening, and this is the only thing on screen
                     that says so while the lead plans, the workers run, or the
@@ -770,7 +795,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
         {/* Outside the scroll area and never shrinking, so the composer stays
             on screen no matter how long the transcript gets. */}
         {queued.length > 0 && (
-          <section aria-label="대기 중인 요청" className="conversation-column pt-2">
+          <section aria-label="대기 중인 요청" className={`conversation-column pt-2${conversationContext ? " pb-8" : ""}`}>
             <p className="text-xs text-muted-foreground">대기 중인 요청 · 현재 작업이 끝나면 순서대로 실행됩니다</p>
             {queued.map((item) => (
               <div key={item.client_id} className="flex items-center gap-2 border-b py-2 text-sm">
@@ -792,8 +817,10 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
           key={sessionId}
           sessionId={sessionId}
           ref={composerRef}
-          // Always "auto": the routing ladder picks the CLI per message.
-          onSubmit={(text) => sendMessage(text, preferredAgent)}
+          preferredAgent={preferredAgent}
+          context={conversationContext}
+          connectionVersion={connectionVersion}
+          onSubmit={sendMessage}
           onCancel={cancel}
           streaming={streaming}
           connected={connected}

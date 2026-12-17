@@ -184,7 +184,7 @@ export function PlanGraph({
       {
         id: "lead",
         position: { x: 0, y: height / 2 - 18 },
-        data: { label: "lead" },
+        data: { label: "ANA" },
         // The layout runs left to right, so the handles have to as well —
         // the defaults are top/bottom, which is why the edges left the lead
         // node from its underside and looked wrong.
@@ -259,7 +259,7 @@ export function PlanGraph({
         <ChevronDownIcon
           className={cn("size-3 shrink-0 text-muted-foreground transition-transform", !open && "-rotate-90")}
         />
-        <Badge variant="secondary">Planner-Worker</Badge>
+        <Badge variant="secondary">하위 작업</Badge>
         <span className="text-xs text-muted-foreground">
           서브에이전트 {plan.tasks.length}개
           {running > 0 ? ` · 실행 중 ${running}` : ""}
@@ -323,7 +323,7 @@ export function PlanGraph({
                 </span>
               )}
               {scopeLabel(task) && (
-                <Badge variant="outline" title="대장이 이 하위 에이전트에게 준 권한 범위">
+                <Badge variant="outline" title="이 하위 작업에 적용된 권한 범위">
                   {scopeLabel(task)}
                 </Badge>
               )}

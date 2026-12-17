@@ -215,6 +215,20 @@ def test_delegate_endpoint_runs_the_bound_worker(client):
     assert polled.status_code == 200
     assert called[-1] == ("", "", "existing-task")
 
+    session.reporting_delegations = True
+    blocked = client.post(
+        "/gate/delegate", headers={"x-ana-gate-token": session.token},
+        json={"title": "작업 다시 시작", "prompt": "Retry the task"},
+    )
+    assert blocked.json()["status"] == "error"
+    assert len(called) == 2
+    inspected = client.post(
+        "/gate/delegate", headers={"x-ana-gate-token": session.token},
+        json={"task_id": "existing-task"},
+    )
+    assert inspected.json()["status"] == "done"
+    assert called[-1] == ("", "", "existing-task")
+
 
 def test_delegate_endpoint_forwards_explicit_branch_names(client):
     session = _register(client, "named-worker", [])
@@ -227,10 +241,10 @@ def test_delegate_endpoint_forwards_explicit_branch_names(client):
     session.delegate_worker = delegate
     response = client.post(
         "/gate/delegate", headers={"x-ana-gate-token": session.token},
-        json={"title": "작업", "prompt": "Do it", "name": "Readable", "branch": "feat/work"},
+        json={"title": "작업", "prompt": "Do it", "name": "Readable", "branch": "feat/work", "tier": "High"},
     )
     assert response.status_code == 200
-    assert called == [("작업", "Do it", "", "Readable", "feat/work")]
+    assert called == [("작업", "Do it", "", "Readable", "feat/work", "High")]
 
 
 def test_lead_can_call_delegate_mcp_but_worker_cannot(client):

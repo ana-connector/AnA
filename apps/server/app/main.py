@@ -38,6 +38,7 @@ from packages.governance.secrets import SecretCipher, run_secret_migrations
 from packages.governance.session import GateRegistry
 from packages.memory.db import create_pool, run_migrations
 from packages.memory.embeddings import EmbeddingModel
+from packages.memory.conversation import load_conversation_context
 from packages.memory.rag import (
     list_threads,
     thread_history,
@@ -593,6 +594,7 @@ class RoutingRung(BaseModel):
     agent: str
     model: str = ""
     effort: str = ""
+    tier: str = ""
     # The window this rung watches and the utilization at which it is spent.
     # Both empty means the last rung, where everything lands.
     window: str = ""
@@ -602,6 +604,7 @@ class RoutingRung(BaseModel):
 class RoutingUpdate(BaseModel):
     lead: list[RoutingRung]
     workers: dict[str, list[RoutingRung]] = {}
+    tiers: list[str] | None = None
 
 
 class ScheduleCreate(BaseModel):
@@ -783,8 +786,14 @@ async def models() -> dict:
     allowed = set(enabled_agents())
     return {
         "auto": True,
+        "agents": [agent for agent in AGENTS if agent in allowed],
+        "tiers": list(ladder.tiers),
+        "worker_tiers": [
+            {"agent": r.agent, "model": r.model, "effort": r.effort, "tier": r.tier}
+            for r in ladder.lead if r.tier and r.agent in allowed
+        ],
         "lead": [
-            {"agent": r.agent, "model": r.model, "label": r.label}
+            {"agent": r.agent, "model": r.model, "label": r.label, "effort": r.effort, "tier": r.tier}
             for r in ladder.lead
             if r.agent in allowed
         ],
@@ -1223,6 +1232,7 @@ async def thread_turns(
 
     previous_at = ""
     for turn in turns:
+        turn["meta"].pop("context_checkpoint", None)
         turn["tools"] = [
             {
                 "tool_use_id": event["tool_use_id"],
@@ -1252,6 +1262,7 @@ async def thread_turns(
         "turns": turns,
         "totals": {"cost_usd": totals["cost_usd"], "tokens": totals["tokens"]},
         "turn_count": totals["turn_count"],
+        "context": (await load_conversation_context(pool, thread_id)).meter() if before is None else None,
         "oldest_id": oldest_id,
         "has_more": has_more,
         # Says plainly whether a tool call's arguments in this payload are the
@@ -1268,4 +1279,5 @@ async def thread_turn_detail(request: Request, thread_id: str, turn_id: int) -> 
     turn = await thread_turn(pool, thread_id=thread_id, turn_id=turn_id)
     if turn is None:
         raise HTTPException(status_code=404, detail="그런 턴이 없습니다")
+    turn["meta"].pop("context_checkpoint", None)
     return {"thread_id": thread_id, "turn": turn}

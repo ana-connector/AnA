@@ -133,6 +133,39 @@ async def _run(graph, config, prompt="hello", agent="claude", values=None):
     return frames, state.values
 
 
+async def test_tier_tries_other_adapters_before_moving_to_the_next_lower_tier(db_pool, tmp_path, monkeypatch):
+    rules = tmp_path / "routing.yaml"
+    rules.write_text(
+        """tiers: [Low, Medium, High, Extra, Max]
+lead:
+  - {agent: claude, model: high-claude, effort: high, tier: High}
+  - {agent: codex, model: high-codex, effort: high, tier: High}
+  - {agent: kimi, model: medium-kimi, effort: low, tier: Medium}
+  - {agent: cursor, model: extra-cursor, effort: high, tier: Extra}
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ANA_ROUTING_RULES", str(rules))
+    monkeypatch.setenv("ANA_RUNG_COOLDOWN_SECONDS", "0")
+    attempted = []
+
+    def factory(agent, auth_mode=None, model=None, effort=None):
+        attempted.append((agent, model, effort))
+        return WorkingAdapter(agent) if agent == "kimi" else LimitedAdapter(agent)
+
+    config = _config(db_pool, factory, "stage-failover")
+    config["configurable"]["tier"] = "High"
+    frames, values = await _run(build_graph(InMemorySaver()), config, agent="codex")
+
+    assert attempted == [
+        ("codex", "high-codex", "high"),
+        ("claude", "high-claude", "high"),
+        ("kimi", "medium-kimi", "low"),
+    ]
+    assert values["response_text"] == "kimi answered"
+    assert any(frame["type"] == "failover" and "Medium" in frame["to_rung"] for frame in frames)
+
+
 @pytest.mark.asyncio
 async def test_usage_limit_falls_back_to_the_other_account(db_pool):
     limited = LimitedAdapter("claude")

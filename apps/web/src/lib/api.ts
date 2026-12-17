@@ -148,7 +148,16 @@ export type HistoryBlock =
       };
     };
 
+export type ConversationContext = {
+  limit: number;
+  recent_tokens: number;
+  summary_tokens: number;
+  request_tokens?: number;
+  compacted: boolean;
+};
+
 export type ThreadHistory = {
+  context: ConversationContext | null;
   turns: HistoryTurn[];
   /** The whole thread's, not this page's. */
   totals: { cost_usd: number; tokens: number };
@@ -184,9 +193,11 @@ export async function fetchThreadHistory(
     has_more?: boolean;
     oldest_id?: number | null;
     tools_trimmed?: boolean;
+    context?: ConversationContext;
   };
   return {
     turns: payload.turns,
+    context: payload.context ?? null,
     totals: payload.totals ?? { cost_usd: 0, tokens: 0 },
     hasMore: Boolean(payload.has_more),
     oldestId: payload.oldest_id ?? null,
@@ -612,6 +623,13 @@ export async function syncUsage(): Promise<UsageSyncResult[]> {
 }
 
 export type LadderModel = { agent: string; model: string | null; label: string };
+export type ComposerRoute = { agent: string; model: string | null; effort: string | null; tier: string };
+export type ComposerRouting = { agents: string[]; tiers: string[]; lead: ComposerRoute[] };
+export const COMPOSER_ROUTING_CHANGED = "ana:composer-routing-changed";
+
+export function fetchComposerRouting(): Promise<ComposerRouting> {
+  return api<ComposerRouting>("/models");
+}
 
 /** The (CLI, model) pairs the router itself uses, so the composer's picker
  *  never offers something the ladder could not choose. */
@@ -752,10 +770,11 @@ export type RoutingRung = {
   agent: string;
   model: string;
   effort: string;
+  tier?: string;
   window: string;
   utilization: number | null;
 };
-export type RoutingLadders = { lead: RoutingRung[]; workers: Record<string, RoutingRung[]> };
+export type RoutingLadders = { lead: RoutingRung[]; workers: Record<string, RoutingRung[]>; tiers?: string[] };
 export type RoutingConfig = RoutingLadders & {
   agents: string[];
   efforts: Record<string, string[]>;

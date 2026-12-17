@@ -32,6 +32,9 @@ ALTER TABLE turns ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{{}}'::j
 -- packages/orchestrator/handoff.py), which is a different access pattern
 -- from the embedding index and needs its own.
 CREATE INDEX IF NOT EXISTS turns_thread_created_idx ON turns (thread_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS turns_thread_id_idx ON turns (thread_id, id);
+CREATE INDEX IF NOT EXISTS turns_context_checkpoint_idx ON turns (thread_id, id DESC)
+    WHERE meta ? 'context_checkpoint';
 """
 
 

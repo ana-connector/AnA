@@ -24,12 +24,17 @@ Two decisions worth stating, because neither is obvious:
   erased every trace — is a task it has no way to carry out. Markers in files
   it owns are the only form of the problem it can act on, and main is never
   the tree left broken.
+- **A branch is cut from the project's current state.** When a branch is
+  created from the current checkout and the project has uncommitted changes,
+  ANA commits those changes on the project first, then creates the separate
+  worktree from that commit. Cutting from the stale HEAD used to leave the
+  branch missing the work the user had just done in the project.
 - **A dirty project does not merge by default.** Main's lead agent edits the
-  project folder directly and ANA never commits for it, so the project tree's
-  normal state is dirty. Refusing outright would reject almost every real
-  merge; committing someone's half-finished work without asking is the other
-  wrong answer. So: refused, with `commit_project` for the caller who has
-  asked the user.
+  project folder directly and ANA does not commit for it during a merge, so
+  the tree can be dirty by the time a branch comes back. Refusing outright
+  would reject almost every real merge; committing someone's half-finished
+  work without being asked is the other wrong answer. So: refused, with
+  `commit_project` for the caller who has asked the user.
 """
 import hashlib
 import os
@@ -82,6 +87,7 @@ class BranchCheckout:
 class MergeOutcome:
     """`status` is one of:
 
+    ready      — the worker commit is ready for the lead to merge
     merged     — the branch is in the project now
     empty      — the branch has nothing the project does not already have
     dirty      — the project has uncommitted changes; retry with commit_project
@@ -96,6 +102,50 @@ class MergeOutcome:
     detail: str = ""
     paths: tuple[str, ...] = ()
     commit: str = ""
+
+
+async def prepare_worktree(tree: worktrees.Worktree, message: str) -> MergeOutcome:
+    """Save the worker's changes on its branch and identify what the lead can merge."""
+    async with worktrees.merge_lock_for(tree.path):
+        current = await worktrees.current_branch(tree.path)
+        if current != tree.branch:
+            return MergeOutcome(
+                status="moved",
+                detail=f"작업 체크아웃이 「{current or 'HEAD 분리'}」에 있습니다. "
+                       f"지정된 「{tree.branch}」 브랜치와 체크아웃을 보존했습니다.",
+            )
+        unresolved = await conflicted_paths(tree.path)
+        if unresolved:
+            return MergeOutcome(status="unresolved", detail="작업 브랜치에 해결되지 않은 충돌이 있습니다.",
+                                paths=unresolved)
+        code, status = await worktrees.git("status", "--porcelain", cwd=tree.path)
+        if code != 0:
+            return MergeOutcome(status="failed", detail="작업 브랜치의 Git 상태를 읽지 못했습니다.")
+        if status.strip() and not await worktrees.commit(tree, message):
+            return MergeOutcome(status="failed", detail="작업 변경을 커밋하지 못했습니다.")
+        code, head = await worktrees.git("rev-parse", "HEAD", cwd=tree.path)
+        if code != 0:
+            return MergeOutcome(status="failed", detail="작업 커밋을 확인하지 못했습니다.")
+        ancestor, _ = await worktrees.git(
+            "merge-base", "--is-ancestor", head, f"refs/heads/{tree.base_branch}", cwd=tree.path
+        )
+        if ancestor == 0:
+            return MergeOutcome(status="empty", detail="병합할 변경 사항이 없습니다.")
+        if ancestor == 1:
+            return MergeOutcome(status="ready", commit=head)
+        return MergeOutcome(status="failed", detail="작업 커밋과 대상 브랜치를 비교하지 못했습니다.", commit=head)
+
+
+def task_branch_notice(branch: str, workspace_id: str, prepared: dict) -> str:
+    notice = f"[ANA] 작업 브랜치: {branch}"
+    if workspace_id:
+        notice += f" (워크스페이스: {workspace_id})"
+    notice += "."
+    if prepared.get("status") == "ready":
+        return f"{notice} 작업 커밋: {prepared['commit']}. 리드 검토 및 병합 대기."
+    if prepared.get("status") == "empty":
+        return f"{notice} 병합할 변경 사항이 없습니다."
+    return f"{notice} 브랜치를 보존했습니다."
 
 
 def slug_for(name: str) -> str:
@@ -171,20 +221,25 @@ async def resolve_commit(path: str, ref: str) -> str:
 
 async def create(
     project_path: str, slug: str, *, branch_name: Optional[str] = None,
-    allow_dirty: bool = False, start_ref: str = "",
+    allow_dirty: bool = False, start_ref: str = "", auto_commit: bool = True,
 ) -> BranchCheckout:
     """A new checkout for one feature branch, under the project.
 
     `slug` names the checkout's directory; `branch_name` is the git branch,
     which the user may choose (`feat/abc`) rather than have derived from a
     label. Two names on purpose: a label is for people and reads in their own
-    language, a branch name is for git and has to survive its rules."""
-    reason = await can_branch(project_path, allow_dirty=allow_dirty)
+    language, a branch name is for git and has to survive its rules.
+
+    With `auto_commit` and no explicit `start_ref`, uncommitted project
+    changes are committed first so the separate worktree starts from the
+    state the user is actually looking at. An explicit `start_ref` is a
+    request for that commit, not the working tree, so it is left untouched."""
+    dirty_ok = allow_dirty or (auto_commit and not start_ref)
+    reason = await can_branch(project_path, allow_dirty=dirty_ok)
     if reason:
         raise BranchError(reason)
 
     base = await worktrees.current_branch(project_path)
-    start = await resolve_commit(project_path, start_ref or "HEAD")
     branch = (branch_name or "").strip() or f"{BRANCH_PREFIX}/{slug}"
     invalid = await valid_branch_name(project_path, branch)
     if invalid:
@@ -198,6 +253,24 @@ async def create(
     code, _ = await worktrees.git("rev-parse", "--verify", branch, cwd=project_path)
     if code == 0:
         raise BranchError(f"「{branch}」 브랜치가 이미 있다. 다른 이름을 써라.")
+
+    if auto_commit and not start_ref:
+        code, dirty = await worktrees.git(
+            "status", "--porcelain", "--untracked-files=all", cwd=project_path,
+            separate_stderr=True,
+        )
+        if code != 0:
+            raise BranchError("프로젝트의 Git 상태를 읽지 못했다.")
+        if dirty.strip():
+            landed, output = await _commit_working_tree(
+                project_path, f"ANA: 브랜치 「{branch}」 전 작업 저장"
+            )
+            if not landed:
+                raise BranchError(
+                    "브랜치를 만들기 전에 프로젝트의 변경사항을 커밋하지 못했다: "
+                    f"{output[-500:]}"
+                )
+    start = await resolve_commit(project_path, start_ref or "HEAD")
 
     path.parent.mkdir(parents=True, exist_ok=True)
     await worktrees._exclude_worktrees(project_path)
@@ -233,6 +306,13 @@ async def merge_into_project(
                     status="moved",
                     detail=f"프로젝트 체크아웃이 「{on or 'HEAD 분리'}」에 있다. "
                     f"이 브랜치는 「{checkout.base_branch}」로만 머지된다.",
+                )
+            worker_branch = await worktrees.current_branch(checkout.path)
+            if worker_branch != checkout.branch:
+                return MergeOutcome(
+                    status="moved",
+                    detail=f"작업 체크아웃이 「{worker_branch or 'HEAD 분리'}」에 있습니다. "
+                           f"지정된 「{checkout.branch}」 브랜치로 돌아온 뒤 병합할 수 있습니다.",
                 )
 
             # Before anything is committed anywhere. A branch left mid-conflict
@@ -308,21 +388,28 @@ async def _has_anything_to_merge(checkout: BranchCheckout) -> bool:
     return ahead is None or ahead > 0
 
 
-async def _commit_project(checkout: BranchCheckout) -> tuple[bool, str]:
-    """Commits the project's own uncommitted work. False with git's output
-    when it did not land."""
-    code, output = await worktrees.git("add", "-A", cwd=checkout.project)
+async def _commit_working_tree(project_path: str, message: str) -> tuple[bool, str]:
+    """Commits everything in a checkout. False with git's output when it did
+    not land as a clean commit."""
+    code, output = await worktrees.git("add", "-A", cwd=project_path)
     if code != 0:
         return False, output
     code, output = await worktrees.git(
-        *worktrees.IDENTITY, "commit", "-m",
-        f"ANA: {checkout.base_branch} 작업 저장 (머지 전)",
-        cwd=checkout.project,
+        *worktrees.IDENTITY, "commit", "-m", message, cwd=project_path,
     )
     if code != 0:
         return False, output
-    code, remaining = await worktrees.git("status", "--porcelain", cwd=checkout.project)
+    code, remaining = await worktrees.git("status", "--porcelain", cwd=project_path)
     return (code == 0 and not remaining.strip()), output
+
+
+async def _commit_project(checkout: BranchCheckout) -> tuple[bool, str]:
+    """Commits the project's own uncommitted work. False with git's output
+    when it did not land."""
+    return await _commit_working_tree(
+        checkout.project,
+        f"ANA: {checkout.base_branch} 작업 저장 (머지 전)",
+    )
 
 
 async def conflicted_paths(path: str) -> tuple[str, ...]:

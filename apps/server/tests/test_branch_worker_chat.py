@@ -127,24 +127,32 @@ async def test_branch_runner_builds_worker_adapters_and_reads_its_own_session(mo
 
 @pytest.mark.asyncio
 async def test_restart_reports_interrupted_task_branch_once(tmp_path, monkeypatch):
-    branch = tmp_path / "task"
-    marker = branch / ".ana" / "delegation-running.json"
-    marker.parent.mkdir(parents=True)
-    marker.write_text("{}", encoding="utf-8")
+    interrupted = []
+    markers = []
+    for name in ("task", "other"):
+        branch = tmp_path / name
+        marker = branch / ".ana" / "delegation-running.json"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("{}", encoding="utf-8")
+        markers.append(marker)
+        interrupted.append(SimpleNamespace(name=name, branch=f"ana/branch/{name}", path=str(branch)))
     submitted = []
 
     class Runner:
-        async def submit(self, *args):
-            submitted.append(args)
+        async def submit(self, prompt, agent, plan_mode, *, internal=False):
+            submitted.append((prompt, agent, plan_mode, internal))
+            return True
 
     from packages.orchestrator import workspaces
     async def branches(pool, thread_id):
         assert thread_id == "project"
-        return [SimpleNamespace(name="task", branch="ana/branch/task", path=str(branch))]
+        return interrupted
 
     monkeypatch.setattr(workspaces, "list_branches", branches)
     await websocket.recover_interrupted_delegations(None, Runner(), "project")
     await websocket.recover_interrupted_delegations(None, Runner(), "project")
     assert len(submitted) == 1
     assert "ana/branch/task" in submitted[0][0]
-    assert not marker.exists()
+    assert "ana/branch/other" in submitted[0][0]
+    assert submitted[0][1:] == ("auto", False, True)
+    assert all(not marker.exists() for marker in markers)

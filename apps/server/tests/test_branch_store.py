@@ -13,6 +13,7 @@ from packages.orchestrator.branch_store import (
     delete_project_branches,
     merge_branch,
     finish_delegated_branch,
+    prepare_delegated_branch,
 )
 from packages.orchestrator.workspaces import (
     create_workspace,
@@ -124,8 +125,15 @@ async def test_completed_delegation_commits_merges_and_preserves_turn_history(wo
             (branch.id, "do it", "done", "codex", str([0.0] * EMBEDDING_DIMENSIONS)),
         )
 
+    prepared = await prepare_delegated_branch(workspace_pool, branch.id, "worker")
+    assert prepared.status == "ready"
+    assert prepared.commit == _git("rev-parse", "HEAD", cwd=path)
+    assert not (repo / "worker.txt").exists()
+    assert await get_workspace(workspace_pool, branch.id) is not None
+
     outcome = await finish_delegated_branch(workspace_pool, branch.id, "worker")
     assert outcome.status == "merged"
+    assert outcome.commit == prepared.commit
     assert (repo / "worker.txt").read_text() == "done"
     assert not path.exists()
     assert await get_workspace(workspace_pool, branch.id) is None
@@ -137,13 +145,42 @@ async def test_completed_delegation_commits_merges_and_preserves_turn_history(wo
     assert row == ("done", branch.id)
 
 
-async def test_dirty_origin_keeps_completed_worker_branch_and_user_files(workspace_pool, repo):
+async def test_dirty_origin_is_committed_into_the_worker_branch(workspace_pool, repo):
     project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    before = _git("rev-parse", "HEAD", cwd=repo)
     (repo / "user.txt").write_text("uncommitted", encoding="utf-8")
+
+    branch = await create_branch(workspace_pool, project_id=project.id, name="worker")
+
+    branch_path = Path(branch.path)
+    assert branch_path.is_relative_to(repo / ".ana" / "branches")
+    assert (branch_path / "user.txt").read_text() == "uncommitted"
+    assert _git("status", "--porcelain", cwd=repo) == ""
+    assert _git("log", "-1", "--format=%s", cwd=repo).startswith("ANA:")
+    head = _git("rev-parse", "HEAD", cwd=repo)
+    assert head != before
+    assert head == _git("rev-parse", "HEAD", cwd=branch_path)
+
+
+async def test_explicit_start_ref_does_not_commit_project_changes(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    start = _git("rev-parse", "HEAD", cwd=repo)
+    (repo / "user.txt").write_text("draft", encoding="utf-8")
+
     branch = await create_branch(
-        workspace_pool, project_id=project.id, name="worker", allow_dirty=True
+        workspace_pool, project_id=project.id, name="worker", start_ref=start
     )
+
+    assert (repo / "user.txt").read_text() == "draft"
+    assert _git("rev-parse", "HEAD", cwd=repo) == start
+    assert not (Path(branch.path) / "user.txt").exists()
+
+
+async def test_dirty_origin_after_branching_keeps_completed_worker_branch_and_user_files(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    branch = await create_branch(workspace_pool, project_id=project.id, name="worker")
     (Path(branch.path) / "worker.txt").write_text("done", encoding="utf-8")
+    (repo / "user.txt").write_text("uncommitted", encoding="utf-8")
 
     outcome = await finish_delegated_branch(workspace_pool, branch.id, "worker")
     assert outcome.status == "dirty"
@@ -152,6 +189,25 @@ async def test_dirty_origin_keeps_completed_worker_branch_and_user_files(workspa
     assert Path(branch.path).exists()
     assert await get_workspace(workspace_pool, branch.id) is not None
     assert _git("log", "-1", "--format=%s", cwd=Path(branch.path)) == "ANA delegate: worker"
+
+
+async def test_worker_commit_on_another_branch_is_preserved_and_reported(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    branch = await create_branch(workspace_pool, project_id=project.id, name="worker")
+    path = Path(branch.path)
+    _git("switch", "-c", "worker-other", cwd=path)
+    (path / "worker.txt").write_text("done", encoding="utf-8")
+    _git("add", "worker.txt", cwd=path)
+    _git("commit", "-m", "worker changes", cwd=path)
+    commit = _git("rev-parse", "HEAD", cwd=path)
+
+    outcome = await finish_delegated_branch(workspace_pool, branch.id, "worker")
+
+    assert outcome.status == "moved"
+    assert "worker-other" in outcome.detail
+    assert await get_workspace(workspace_pool, branch.id) is not None
+    assert _git("rev-parse", "HEAD", cwd=path) == commit
+    assert not (repo / "worker.txt").exists()
 
 
 async def test_merge_branch_moves_the_work_into_the_project(workspace_pool, repo):

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from apps.server.app.main import app
 from packages.observability.limits import FIVE_HOURS, SEVEN_DAYS, UsageTracker
-from packages.orchestrator.routing import LEAD, WORKER, ModelLadder, decide
+from packages.orchestrator.routing import LEAD, WORKER, ModelLadder, decide, load_routing_table
 
 
 LADDER = """
@@ -530,7 +530,7 @@ def test_routing_reads_as_rungs_not_yaml(client, tmp_path, monkeypatch):
 
     assert body["lead"], "the lead ladder is never empty"
     first = body["lead"][0]
-    assert set(first) == {"agent", "model", "effort", "window", "utilization"}
+    assert set(first) == {"agent", "model", "effort", "window", "utilization", "tier"}
     assert "tapie" in body["agents"]
     assert set(body["efforts"]) >= {"claude", "codex", "kimi", "tapie", "cursor"}
     assert [w["key"] for w in body["windows"]] == ["five_hour", "seven_day", "monthly"]
@@ -538,6 +538,26 @@ def test_routing_reads_as_rungs_not_yaml(client, tmp_path, monkeypatch):
     # window its plan does not run on.
     assert body["windows_by_agent"]["claude"] == ["five_hour", "seven_day"]
     assert body["windows_by_agent"]["tapie"] == ["five_hour", "seven_day"]
+
+
+def test_routing_saves_tier_order_and_skips_spent_adapters(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("ANA_STATE_DIR", str(tmp_path))
+    payload = {
+        "tiers": ["Quick", "Deep"],
+        "lead": [
+            {"agent": "codex", "model": "astra", "effort": "high", "tier": "Deep",
+             "window": "five_hour", "utilization": 0.8},
+            {"agent": "claude", "model": "fable", "effort": "medium", "tier": "Deep"},
+            {"agent": "kimi", "model": "k3", "effort": "low", "tier": "Quick"},
+        ],
+    }
+    assert client.put("/routing", json=payload).status_code == 200
+    assert client.get("/routing").json()["tiers"] == ["Quick", "Deep"]
+    assert client.get("/models").json()["lead"][0]["tier"] == "Deep"
+    usage = {"codex": {"windows": [{"key": "five_hour", "utilization": 0.8}]}}
+    assert [(rung.agent, rung.tier) for rung in load_routing_table().tier_candidates("Deep", LEAD, "codex", usage)] == [
+        ("claude", "Deep"), ("kimi", "Quick"),
+    ]
 
 
 def test_ai_route_window_round_trip_and_routing(client, tmp_path, monkeypatch):
@@ -788,3 +808,34 @@ def test_settings_endpoint_rejects_switching_off_every_agent(client, tmp_path, m
     response = client.put("/settings", json={"disabled_agents": list(AGENTS)})
 
     assert response.status_code == 422
+
+
+
+def test_delegation_starts_at_the_leads_tier_and_preserves_the_requested_override():
+    from packages.orchestrator.routing import ModelLadder, Rung
+
+    low = Rung(agent="codex", tier="Low")
+    high = Rung(agent="claude", tier="High")
+    table = ModelLadder([low, high], {"default": [Rung(agent="kimi", tier="Low")]}, ["Low", "High"])
+
+    assert table.delegation_routes(parent_tier="High", override="", usage=None) == ("High", [high, low])
+    assert table.delegation_routes(parent_tier="Low", override="", usage=None) == ("Low", [low])
+    assert table.delegation_routes(parent_tier="Low", override="High", usage=None) == ("High", [high, low])
+    with pytest.raises(ValueError, match="Unknown"):
+        table.delegation_routes(parent_tier="Low", override="Unknown", usage=None)
+
+
+def test_delegation_prefers_the_leads_exact_agent_and_model():
+    from packages.orchestrator.routing import ModelLadder, Rung
+
+    codex = Rung(agent="codex", model="gpt-high", tier="High")
+    claude = Rung(agent="claude", model="opus", tier="High")
+    table = ModelLadder([codex, claude], {}, ["Low", "High"])
+
+    tier, routes = table.delegation_routes(
+        parent_tier="High", override="", usage=None,
+        parent_agent="claude", parent_model="opus", parent_effort="high",
+    )
+
+    assert tier == "High"
+    assert routes == [claude, codex]

@@ -49,6 +49,7 @@ async def create_branch(
     allow_dirty: bool = False,
     start_ref: str = "",
     compare_ref: str | None = None,
+    auto_commit: bool = True,
 ) -> Workspace:
     """A feature branch of `project_id`: a checkout, and the row that gives it
     a conversation.
@@ -75,6 +76,7 @@ async def create_branch(
     slug, checkout = await _create_checkout(
         project.path, branches.slug_for(name), branch_name=(branch or "").strip() or None,
         allow_dirty=allow_dirty or bool(start_ref), start_ref=start_ref,
+        auto_commit=auto_commit,
     )
     try:
         branch = await create_workspace(
@@ -109,6 +111,7 @@ async def _create_checkout(
     project_path: str, slug: str, *, branch_name: Optional[str] = None,
     allow_dirty: bool = False,
     start_ref: str = "",
+    auto_commit: bool = True,
 ) -> tuple[str, BranchCheckout]:
     """The checkout, and the slug it ended up with.
 
@@ -124,17 +127,24 @@ async def _create_checkout(
         await branches.resolve_commit(project_path, start_ref)
     if branch_name:
         return slug, await branches.create(
-            project_path, slug, branch_name=branch_name, allow_dirty=allow_dirty, start_ref=start_ref
+            project_path, slug, branch_name=branch_name, allow_dirty=allow_dirty,
+            start_ref=start_ref, auto_commit=auto_commit,
         )
     for suffix in range(1, 100):
         candidate = slug if suffix == 1 else f"{slug}-{suffix}"
         try:
-            return candidate, await branches.create(project_path, candidate, allow_dirty=allow_dirty, start_ref=start_ref)
+            return candidate, await branches.create(
+                project_path, candidate, allow_dirty=allow_dirty,
+                start_ref=start_ref, auto_commit=auto_commit,
+            )
         except BranchError:
             # A collision is the only reason to try the next name. Anything
             # else — not a repository, no commits — fails the same way for
             # every candidate, so ask once whether this is a collision at all.
-            if await branches.can_branch(project_path, allow_dirty=allow_dirty) != "":
+            if await branches.can_branch(
+                project_path,
+                allow_dirty=allow_dirty or (auto_commit and not start_ref),
+            ) != "":
                 raise
     raise BranchError(f"「{slug}」로 쓸 수 있는 이름을 찾지 못했다.")
 
@@ -166,41 +176,36 @@ async def merge_branch(
     )
 
 
-async def finish_delegated_branch(
+async def prepare_delegated_branch(
     pool: AsyncConnectionPool, branch_id: str, title: str
 ) -> MergeOutcome:
-    """Commit a completed worker, merge it into its caller, and retire it safely.
+    branch, project = await _branch_and_project(pool, branch_id)
+    tree = branches._as_worktree(checkout_for(project, branch))
+    return await branches.prepare_worktree(tree, f"ANA delegate: {title}")
 
-    A failed merge or any remaining dirty checkout keeps the branch and its
-    conversation available for inspection. Turns survive successful removal.
-    """
+
+async def finish_delegated_branch(
+    pool: AsyncConnectionPool, branch_id: str, title: str, *, commit_project: bool = False,
+) -> MergeOutcome:
+    """Merge on the lead's explicit request, then retire the branch and keep its turns."""
     branch, project = await _branch_and_project(pool, branch_id)
     checkout = checkout_for(project, branch)
-    code, status = await worktrees.git("status", "--porcelain", cwd=checkout.path)
-    if code != 0:
-        return MergeOutcome(status="failed", detail="작업 브랜치의 Git 상태를 읽지 못했습니다.")
-    if status.strip():
-        committed = await worktrees.commit(branches._as_worktree(checkout),
-                                           f"ANA delegate: {title}")
-        if not committed:
-            return MergeOutcome(status="failed", detail="작업 변경을 커밋하지 못했습니다.")
-    _, head = await worktrees.git("rev-parse", "HEAD", cwd=checkout.path)
-    ahead, _ = await worktrees.git(
-        "merge-base", "--is-ancestor", head, "HEAD", cwd=project.path
+    prepared = await branches.prepare_worktree(branches._as_worktree(checkout), f"ANA delegate: {title}")
+    if prepared.status not in ("ready", "empty"):
+        return prepared
+    outcome = await branches.merge_into_project(
+        checkout, f"ANA delegate: {title}", commit_project=commit_project,
     )
-    if not status.strip() and ahead == 0:
-        outcome = MergeOutcome(status="empty", detail="변경 사항이 없습니다.")
-    else:
-        outcome = await branches.merge_into_project(checkout, f"ANA delegate: {title}")
-        outcome = replace(outcome, commit=head)
+    outcome = replace(outcome, commit=prepared.commit)
     if outcome.status not in ("merged", "empty"):
         return outcome
     async with worktrees.merge_lock_for(checkout.path):
+        current = await worktrees.current_branch(checkout.path)
         code, dirty = await worktrees.git("status", "--porcelain", cwd=checkout.path)
         ancestor, _ = await worktrees.git(
             "merge-base", "--is-ancestor", checkout.branch, "HEAD", cwd=project.path
         )
-        if code != 0 or dirty.strip() or ancestor != 0:
+        if current != checkout.branch or code != 0 or dirty.strip() or ancestor != 0:
             return MergeOutcome(status="failed", detail="병합 후 브랜치가 변경되어 보존했습니다.")
         # The branch checkout is going away. Keep its conversation reachable in
         # the originating workspace, tagged with the original thread id.
@@ -260,5 +265,7 @@ async def branch_capability(
         return False, "그런 워크스페이스가 없다."
     if workspace.parent_id is not None:
         return False, "브랜치 아래에는 브랜치를 만들 수 없다. 한 단계까지다."
-    reason = await branches.can_branch(workspace.path)
+    # Creating a branch commits a dirty checkout first, so uncommitted work
+    # is not a reason to hide the branch action.
+    reason = await branches.can_branch(workspace.path, allow_dirty=True)
     return (reason == ""), reason
