@@ -70,7 +70,7 @@ export function SessionSidebar() {
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveToggle, setArchiveToggle] = useState<{ projectId: string | undefined; open: boolean } | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   const editing = workspaces?.find((item) => item.id === editingId);
@@ -114,7 +114,9 @@ export function SessionSidebar() {
   const projects = visible.filter((item) => item.parent_id === null);
   const active = projects.filter((item) => !item.archived);
   const archived = projects.filter((item) => item.archived);
-  const archiveExpanded = archiveOpen || archived.some((item) => item.id === projectId);
+  const archiveExpanded = archiveToggle && archiveToggle.projectId === projectId
+    ? archiveToggle.open
+    : archived.some((item) => item.id === projectId);
 
   const openAddedWorkspace = (workspace: Pick<WorkspaceSummary, "id" | "name" | "path" | "icon">) => {
     setAdding(false);
@@ -283,16 +285,14 @@ export function SessionSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* The archive sits at the bottom and stays shut unless the workspace
-            you are in is inside it: these are workspaces you put away, so they
-            should cost a click to see and no space otherwise. Hidden entirely
-            when nothing is archived — an empty heading is furniture. */}
+        {/* Open automatically for an archived selection until the user toggles
+            it. A manual close takes precedence for that project. */}
         {archived.length > 0 && (
           <SidebarGroup className="mt-auto">
             <SidebarGroupContent>
               <button
                 type="button"
-                onClick={() => setArchiveOpen((previous) => !previous)}
+                onClick={() => setArchiveToggle({ projectId, open: !archiveExpanded })}
                 aria-expanded={archiveExpanded}
                 className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
               >

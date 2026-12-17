@@ -23,6 +23,6 @@ export default function GitHubHarness() {
     <PromptBar draft={draft} setDraft={setDraft} inputRef={inputRef} defaultEffort="Max" efforts={["Low", "Medium", "High", "Extra", "Max"]} onSend={async () => true} />
     <button id="settle" onClick={() => setActive(false)}>완료</button>
     <Reasoning text="파일과 기존 동작을 확인합니다." streaming={active} />
-    <ToolCalls active={active} tools={[{ tool_use_id: "fixture", tool_name: "read_file", input: { path: "/project/" + "long-path/".repeat(20) }, verdict: "allow", decided_by: "rule", rule_id: null, category: "read", started_at_ms: started, ...(active ? {} : { ended_at_ms: started + 11000 }) }]} />
+    <ToolCalls active={active} reasoning="연결된 작업의 생각 과정" tools={[{ tool_use_id: "fixture", tool_name: "read_file", input: { path: "/project/" + "long-path/".repeat(20) }, verdict: "allow", decided_by: "rule", rule_id: null, category: "read", started_at_ms: started, ...(active ? {} : { ended_at_ms: started + 11000 }) }]} />
   </div>;
 }

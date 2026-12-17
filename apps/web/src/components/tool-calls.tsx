@@ -13,9 +13,8 @@ import {
 import { cn } from "@/lib/utils";
 import CallChip from "@/components/react-bits/CallChip";
 import LatticeLoader from "@/components/react-bits/LatticeLoader";
-import ThoughtLine from "@/components/react-bits/ThoughtLine";
 import type { ToolEvent, ToolRun } from "@/hooks/useChatSocket";
-import { formatDuration, toolDisplay, toolSummary } from "@/lib/tool-display";
+import { formatDuration, toolSummary } from "@/lib/tool-display";
 import { Reasoning } from "@/components/reasoning";
 
 const VERDICT_LABEL: Record<string, string> = {
@@ -36,10 +35,6 @@ function decisionLine(tool: ToolEvent): string {
     return `${tool.decided_by.slice(4)} CLI가 자체 실행 · ANA 게이트 미경유`;
   }
   return `${verdict} · ${tool.decided_by}${tool.rule_id ? ` · ${tool.rule_id}` : ""}`;
-}
-
-function commandOf(tool: ToolEvent): string {
-  return toolDisplay(tool.tool_name, tool.input);
 }
 
 /** What the agent actually ran, as one card under its reply.
@@ -127,13 +122,11 @@ export function ToolCalls({
   const pending = run
     ? run.pending
     : tools.filter((tool) => tool.verdict === "pending").length;
-  const lastLabel = run
-    ? (run.last_label.startsWith("{") ? (run.last_tool_name ?? "도구 실행") : run.last_label)
-    : commandOf(tools[tools.length - 1]);
 
   return (
     <>
       <div className="flex min-w-0 flex-col" data-tool-active={active}>
+        {reasoning && <Reasoning text={reasoning} streaming={active} />}
         <button
           type="button"
           onClick={toggle}
@@ -156,14 +149,8 @@ export function ToolCalls({
           />
           {denied > 0 && <span className="shrink-0 text-destructive">거부 {denied}</span>}
           {pending > 0 && <span className="shrink-0">승인 대기 {pending}</span>}
-          {/* Closed, the card still says what the last thing it ran was: a bare
-              count tells you nothing about whether to open it. */}
         </button>
 
-        {!open && <ThoughtLine label={lastLabel} doneLabel={lastLabel} working={active}
-          glyph="none" showTimer={false} collapsible={false} fontSize={13}
-          className="ana-thought-line min-w-0 max-w-full" />}
-        {open && reasoning && <Reasoning text={reasoning} streaming={active} />}
         {open && loadingRows && rows.length === 0 && (
           <p className="px-3 py-2 text-sm text-muted-foreground">불러오는 중…</p>
         )}
