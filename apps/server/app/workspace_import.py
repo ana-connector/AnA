@@ -2,13 +2,13 @@
 import asyncio
 import os
 import shutil
-import tempfile
 import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from apps.server.app.workspace_git import git, github_url
+from apps.server.app.github_credentials import github_credentials
 from apps.server.app.workspace_github import github
 from packages.governance.secrets import load_secrets
 from packages.governance.workspace import workspace_root
@@ -130,15 +130,10 @@ async def import_repository(request: Request, *, url: str, name: str, path: str 
                 await git(str(destination.parent), "check-ref-format", "--branch", branch)
                 arguments.extend(("--branch", branch))
             arguments.extend(("--", clone_url, str(destination)))
-            with tempfile.TemporaryDirectory(prefix="ana-github-") as directory:
-                environment = {}
-                if token:
-                    askpass = Path(directory) / "askpass"
-                    askpass.write_text('#!/bin/sh\ncase "$1" in\n*Username*) printf "%s\\n" x-access-token ;;\n*) printf "%s\\n" "$ANA_GIT_PASSWORD" ;;\nesac\n')
-                    askpass.chmod(0o700)
-                    environment = {"GIT_ASKPASS": str(askpass), "ANA_GIT_PASSWORD": token}
+            with github_credentials(token) as environment:
                 try:
-                    await git(str(destination.parent), "-c", "credential.helper=", *arguments,
+                    await git(str(destination.parent), "-c", "credential.helper=",
+                              "-c", "credential.username=x-access-token", *arguments,
                               timeout=300, env=environment)
                 except HTTPException as exc:
                     detail = str(exc.detail).replace(token, "[REDACTED]") if token else str(exc.detail)

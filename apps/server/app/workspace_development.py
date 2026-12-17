@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from pydantic import BaseModel, Field
 
 from apps.server.app import workspace_github as forge, workspace_git as git
+from apps.server.app.workspace_import import token_for
 from apps.server.app.workspace_dev_store import (
     read_settings, recent_activity, recent_tasks, record_activity, update_settings,
 )
@@ -183,7 +184,8 @@ async def import_workspace(request: Request, workspace_id: str, body: Checkout) 
         raise HTTPException(422, "GitHub PR 번호를 입력하세요.")
     number = int(body.source)
     repo = await forge.repository(project.path)
-    pull = await forge.github("GET", f"/repos/{repo}/pulls/{number}", authenticated=authorized(request))
+    token = await token_for(request)
+    pull = await forge.github("GET", f"/repos/{repo}/pulls/{number}", authenticated=authorized(request) or bool(token), token=token)
     branch_name = f"ana/pr/{number}"
     from packages.orchestrator.workspaces import list_branches
     for branch in await list_branches(pool, project.id):
@@ -193,8 +195,8 @@ async def import_workspace(request: Request, workspace_id: str, body: Checkout) 
     base_ref = f"{ref}-base"
     try:
         base = pull["base"]["ref"]
-        await git.git(project.path, "fetch", "--no-tags", "origin",
-                      f"refs/pull/{number}/head:{ref}", f"refs/heads/{base}:{base_ref}")
+        await git.authenticated_git(project.path, "fetch", "--no-tags", "origin",
+                                    f"refs/pull/{number}/head:{ref}", f"refs/heads/{base}:{base_ref}", token=token)
         sha = (await git.git(project.path, "rev-parse", ref)).strip()
         if sha != pull["head"]["sha"]:
             raise HTTPException(409, "가져오는 동안 PR이 갱신됐습니다. 다시 열어 주세요.")
@@ -248,7 +250,8 @@ async def git_action(request: Request, workspace_id: str, body: GitAction) -> di
             with contextlib.suppress(HTTPException):
                 data["commit"] = (await git.git(parent.path, "rev-parse", "HEAD")).strip()
     else:
-        data = await git.git_action(workspace, body.action, body.path, body.message)
+        token = await token_for(request) if body.action in ("fetch", "pull", "push") else ""
+        data = await git.git_action(workspace, body.action, body.path, body.message, token=token)
     await record_activity(request.app.state.pool, workspace.id, body.action, data)
     return data
 

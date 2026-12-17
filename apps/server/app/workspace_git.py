@@ -8,6 +8,8 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from apps.server.app.github_credentials import github_credentials
+
 from packages.orchestrator import branches, worktrees
 from packages.orchestrator.workspaces import create_workspace, list_branches
 
@@ -53,6 +55,28 @@ async def git(path: str, *args: str, allowed=(0,), limit=PATCH_LIMIT,
     if code not in allowed:
         raise HTTPException(409, text.strip()[-1200:] or "Git 작업을 완료하지 못했습니다.")
     return text
+
+
+async def authenticated_git(path: str, *args: str, token: str = "", remote: str = "origin") -> str:
+    options = ("--push",) if args and args[0] == "push" else ()
+    origin = (await git(path, "remote", "get-url", *options, remote)).strip()
+    try:
+        github_url(origin)
+        is_github = origin.startswith("https://github.com/")
+    except HTTPException:
+        is_github = False
+    if not is_github:
+        return await git(path, *args, timeout=300)
+    try:
+        with github_credentials(token) as environment:
+            config = ("-c", "credential.helper=", "-c", "credential.username=x-access-token") if token else ()
+            return await git(path, *config, *args, timeout=300, env=environment)
+    except HTTPException as exc:
+        detail = str(exc.detail).replace(token, "[REDACTED]") if token else str(exc.detail)
+        if "terminal prompts disabled" in detail or "Authentication failed" in detail:
+            detail = ("GitHub 토큰의 저장소 접근 권한과 만료 상태를 확인하세요." if token else
+                      "GitHub 인증이 필요합니다. 워크스페이스 추가의 GitHub 저장소 탭에서 토큰을 연결하세요.")
+        raise HTTPException(exc.status_code, detail) from exc
 
 
 def relative_path(path: str) -> str:
@@ -172,7 +196,7 @@ async def patch(workspace, path: str, mode: str, ref: str) -> dict:
     return {"path": path, "patch": text}
 
 
-async def git_action(workspace, action: str, path: str, message: str) -> dict:
+async def git_action(workspace, action: str, path: str, message: str, *, token: str = "") -> dict:
     root = workspace.path
     async with worktrees.merge_lock_for(root):
         if action in ("stage", "unstage"):
@@ -188,17 +212,22 @@ async def git_action(workspace, action: str, path: str, message: str) -> dict:
             await git(root, *worktrees.IDENTITY, "commit", "-m", message.strip())
             return {"commit": (await git(root, "rev-parse", "HEAD")).strip(), "message": message.strip()}
         if action == "fetch":
-            await git(root, "fetch", "--no-tags", "origin")
+            await authenticated_git(root, "fetch", "--no-tags", "origin", token=token)
             return {"status": "원격 정보를 가져왔습니다."}
         if action == "pull":
             if (await changes(workspace, "working"))["files"]:
                 raise HTTPException(409, "변경 사항을 먼저 커밋하거나 정리하세요. Pull은 깨끗한 작업 트리에서만 가능합니다.")
-            await git(root, "pull", "--ff-only")
+            branch = await worktrees.current_branch(root)
+            remote = (await git(root, "config", "--get", f"branch.{branch}.remote", allowed=(0, 1))).strip() or "origin"
+            if remote == ".":
+                await git(root, "pull", "--ff-only")
+            else:
+                await authenticated_git(root, "pull", "--ff-only", token=token, remote=remote)
             return {"status": "Pull 완료", "commit": (await git(root, "rev-parse", "HEAD")).strip()}
         branch = await worktrees.current_branch(root)
         if not branch:
             raise HTTPException(422, "현재 체크아웃에 푸시할 브랜치가 없습니다.")
-        await git(root, "push", "--set-upstream", "origin", f"HEAD:refs/heads/{branch}")
+        await authenticated_git(root, "push", "--set-upstream", "origin", f"HEAD:refs/heads/{branch}", token=token)
         return {"branch": branch, "commit": (await git(root, "rev-parse", "HEAD")).strip()}
 
 
