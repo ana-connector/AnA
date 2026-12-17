@@ -317,6 +317,25 @@ async def test_a_derived_name_that_is_taken_gets_a_short_number(workspace_pool, 
     ]
 
 
+async def test_an_unrenderable_label_is_refused_instead_of_named_feat_work(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+
+    for label in ("가나다", "쿼카 도입", "!!!"):
+        with pytest.raises(BranchError, match="브랜치 이름을 직접 지정"):
+            await create_branch(workspace_pool, project_id=project.id, name=label)
+
+    assert await list_branches(workspace_pool, project.id) == []
+    assert not (Path(project.path) / ".ana" / "branches").exists()
+
+
+async def test_an_explicit_name_that_is_taken_is_refused_not_numbered(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    await create_branch(workspace_pool, project_id=project.id, name="a", branch="feat/taken-name")
+
+    with pytest.raises(BranchError, match="이미 있다"):
+        await create_branch(workspace_pool, project_id=project.id, name="b", branch="feat/taken-name")
+
+
 async def test_the_hint_names_a_branch_whose_title_has_no_readable_words(workspace_pool, repo):
     project = await create_workspace(workspace_pool, name="proj", path=str(repo))
 
@@ -368,7 +387,10 @@ async def test_korean_named_branches_do_not_collide(workspace_pool, repo):
     project = await create_workspace(workspace_pool, name="proj", path=str(repo))
 
     first = await create_branch(workspace_pool, project_id=project.id, name="인증")
-    second = await create_branch(workspace_pool, project_id=project.id, name="결제 연동")
+    second = await create_branch(
+        workspace_pool, project_id=project.id, name="결제 연동", branch="feat/payment-integration"
+    )
+    assert (first.branch, second.branch) == ("feat/auth", "feat/payment-integration")
 
     assert first.branch != second.branch
     assert first.path != second.path

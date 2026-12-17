@@ -135,7 +135,7 @@ def test_uncommitted_project_files_are_committed_into_the_new_branch(client, pro
 
     capability = client.get(f"/workspaces/{project_id}/branch-capability").json()
     assert capability == {"can_branch": True, "reason": ""}
-    response = client.post(f"/workspaces/{project_id}/branches", json={"name": "new"})
+    response = client.post(f"/workspaces/{project_id}/branches", json={"name": "new draft"})
     assert response.status_code == 200
     branch_path = Path(response.json()["path"])
 
@@ -324,3 +324,37 @@ def test_deleting_a_project_removes_its_branches(client, project_in_repo):
 
     assert client.get("/workspaces").json()["workspaces"] == []
     assert not Path(branch["path"]).exists()
+
+
+def test_an_empty_git_name_is_derived_when_faithful(client, project_in_repo):
+    project_id, _ = project_in_repo
+
+    response = client.post(f"/workspaces/{project_id}/branches", json={"name": "로그인 화면 개선"})
+
+    assert response.status_code == 200
+    assert response.json()["branch"] == "feat/login-screen-improve"
+
+
+def test_an_unrenderable_name_is_refused_with_a_message_not_feat_work(client, project_in_repo):
+    project_id, folder = project_in_repo
+
+    response = client.post(f"/workspaces/{project_id}/branches", json={"name": "쿼카 도입"})
+
+    assert response.status_code == 422
+    assert "직접 지정" in response.json()["detail"]
+    assert not (folder / ".ana" / "branches").exists()
+
+
+@pytest.mark.parametrize("branch", ["Feat/Login", "feat/로그인", "login", "feat/a b", "feat//x", "feat/" + "a" * 70, "feat/work"])
+def test_an_invalid_explicit_git_name_is_refused_with_the_format(client, project_in_repo, branch):
+    project_id, _ = project_in_repo
+
+    response = client.post(f"/workspaces/{project_id}/branches", json={"name": "x", "branch": branch})
+
+    assert response.status_code == 422
+    assert "feat/config-ui-improve" in response.json()["detail"]
+
+
+def test_the_suggestion_endpoint_is_null_when_it_cannot_be_faithful(client):
+    assert client.get("/branch-name-suggestion", params={"name": "전체 작업 초시계 수정"}).json() == {"branch": "fix/task-stopwatch"}
+    assert client.get("/branch-name-suggestion", params={"name": "쿼카 도입"}).json() == {"branch": None}

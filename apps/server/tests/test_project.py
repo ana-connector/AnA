@@ -362,7 +362,7 @@ async def test_project_runtime_keeps_serving_requests_during_branch_work(db_pool
             if graph.calls and not runner.busy:
                 break
             await asyncio.sleep(0.01)
-        assigned = await runner.gate_session.delegate_worker("기능 A", "Implement feature A")
+        assigned = await runner.gate_session.delegate_worker("기능 A", "Implement feature A", branch_name="feat/feature-a")
         task_id = assigned["task_id"]
         task = runner.gate_session.project.state["tasks"][task_id]
         for _ in range(300):

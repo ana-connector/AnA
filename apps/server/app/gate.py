@@ -26,6 +26,7 @@ from packages.governance.subagent_scope import (
 from packages.governance.workspace import agent_state_prefixes, escaping_paths
 from packages.mcp.registry import load_registry
 from packages.orchestrator import timeline as timeline_blocks
+from packages.orchestrator.branch_names import conventional_problem
 from packages.orchestrator.branches import BranchError
 from packages.orchestrator.branch_store import (
     branch_capability,
@@ -471,7 +472,7 @@ async def gate_delete_schedule(
 
 class BranchCreateRequest(BaseModel):
     name: str
-    # The git branch. A conventional type/topic name is derived from the name when left out.
+    # The git branch, chosen by the agent: required, type/kebab-case.
     branch: str | None = None
 
 
@@ -559,6 +560,9 @@ async def gate_create_branch(
     x_ana_gate_token: str = Header(default=""),
 ) -> dict:
     project = await _project_for_token(request, x_ana_gate_token)
+    problem = conventional_problem((body.branch or "").strip())
+    if problem:
+        raise HTTPException(status_code=422, detail=problem)
     try:
         branch = await create_branch(
             request.app.state.pool,

@@ -1,17 +1,31 @@
-"""Conventional git branch names (`feat/config-ui-improve`) from a plain title.
+"""Conventional git branch names (`feat/config-ui-improve`).
 
-Pure and offline on purpose: a branch is created in the middle of a request, so
-there is no network or model call here. The type comes from keywords, the
-descriptor from an English kebab-case rendering of the words that can be read —
-ASCII words as they are, Korean ones through a small dictionary. Words the
-dictionary does not know are left out rather than replaced with a digest.
+Two separate jobs, kept apart on purpose:
+
+- `conventional_problem` / `is_conventional` check a name. Every branch ANA
+  creates has to pass, so whoever supplies a name — the lead model, a person
+  in the UI — gets a precise reason instead of a silently invented name.
+- `suggest_branch_name` is a last-resort, offline helper that *proposes* a name
+  from a title. It renders ASCII words as they are and Korean ones through a
+  small dictionary, and returns None when it cannot do so faithfully (a Korean
+  word it does not know, a title with nothing readable). It never fills the
+  gap with `feat/work` or a digest: a missing name is asked for, not made up.
 """
 import re
+from typing import Optional
 
 DEFAULT_TYPE = "feat"
-FALLBACK_TOPIC = "work"
 MAX_WORDS = 5
 MAX_DESCRIPTOR = 40
+MAX_NAME = 60
+TYPES = ("feat", "fix", "docs", "refactor", "test", "chore", "hotfix", "release")
+FORMAT_HELP = (
+    "형식은 <type>/<kebab-case> 이다. type은 " + ", ".join(TYPES) + " 중 하나, "
+    "뒤는 소문자 영문·숫자를 하이픈으로 이은 의미 있는 영어 설명이다 "
+    "(예: feat/config-ui-improve, fix/docs-bugs, refactor/auth-module)."
+)
+_NAME = re.compile(r"(?:%s)/[a-z0-9]+(?:-[a-z0-9]+)*" % "|".join(TYPES))
+_PLACEHOLDERS = frozenset({"work", "branch", "task", "tmp", "temp", "misc", "wip", "name"})
 
 # First match wins, so a hotfix is not filed as a plain fix.
 _TYPE_RULES: tuple[tuple[str, tuple[str, ...], frozenset[str]], ...] = (
@@ -66,19 +80,30 @@ _KOREAN = {
     "출시": "launch", "해결": "", "고쳐": "", "고치": "", "장애": "outage", "복구": "recover",
 }
 _KOREAN_KEYS = sorted(_KOREAN, key=len, reverse=True)
+# Words and endings that carry no topic. Whole filler words are dropped only as
+# a complete word; endings only after a word the dictionary knows, so an
+# unknown word made of such syllables is still reported as unknown.
+_FILLER_WORDS = frozenset({"전체", "및", "새", "새로운", "좀", "관련", "대한", "위한", "해줘", "해주세요",
+                           "하기", "하게", "만들기", "만들어줘", "만들어", "제대로"})
+_ENDINGS = frozenset({"별", "의", "을", "를", "은", "는", "이", "가", "에", "에서", "로", "으로", "와", "과",
+                      "도", "만", "용", "시", "들", "하기", "하게", "화", "해줘", "해주세요"})
 _TOKEN = re.compile(r"[a-z0-9]+|[가-힣]+")
 
 
-def _hangul_words(run: str) -> list[str]:
+def _hangul_words(run: str) -> Optional[list[str]]:
+    """The English words for a Korean run, or None if any part is unknown."""
+    if run in _FILLER_WORDS:
+        return []
     words, index = [], 0
     while index < len(run):
+        if index and run[index:] in _ENDINGS:
+            break
         key = next((key for key in _KOREAN_KEYS if run.startswith(key, index)), "")
-        if key:
-            if _KOREAN[key]:
-                words.append(_KOREAN[key])
-            index += len(key)
-        else:
-            index += 1
+        if not key:
+            return None
+        if _KOREAN[key]:
+            words.append(_KOREAN[key])
+        index += len(key)
     return words
 
 
@@ -91,31 +116,78 @@ def infer_type(title: str) -> str:
     return DEFAULT_TYPE
 
 
-def _words(title: str) -> list[str]:
+def _words(title: str) -> Optional[list[str]]:
     words: list[str] = []
     for token in _TOKEN.findall((title or "").lower()):
-        for word in (_hangul_words(token) if "가" <= token[0] <= "힣" else [token]):
+        rendered = _hangul_words(token) if "가" <= token[0] <= "힣" else [token]
+        if rendered is None:
+            return None
+        for word in rendered:
             if word not in _STOPWORDS and word not in words:
                 words.append(word)
     return words
 
 
-def branch_name_for(title: str, hint: str = "") -> str:
-    """`<type>/<kebab-descriptor>` for a title in Korean, English or both.
+def _looks_opaque(word: str) -> bool:
+    return len(word) >= 7 and re.fullmatch(r"[0-9a-f]+", word) is not None and any(
+        c.isdigit() for c in word) and any(c.isalpha() for c in word)
 
-    `hint` (a task prompt, say) is read only when the title has nothing the
-    dictionary can render. Always ends in something git accepts: with nothing
-    readable at all the result is `<type>/work`, never a digest."""
-    words = _words(title)
-    if not words and hint:
-        title = hint.strip().splitlines()[0][:120] if hint.strip() else ""
-        words = _words(title)
-    kind = infer_type(title)
-    words = ([word for word in words if word != kind] or words)[:MAX_WORDS]
-    descriptor = ""
-    for word in words:
-        candidate = f"{descriptor}-{word}" if descriptor else word
-        if len(candidate) > MAX_DESCRIPTOR:
-            break
-        descriptor = candidate
-    return f"{kind}/{descriptor or FALLBACK_TOPIC}"
+
+def conventional_problem(name: str) -> str:
+    """"" when `name` is a conventional branch name, otherwise why not.
+
+    Written for the one who has to fix it — a lead model reading a tool error
+    or a person reading the form — so it names the exact rule that failed and
+    repeats the format."""
+    if not isinstance(name, str) or not name.strip():
+        return f"브랜치 이름이 비어 있다. {FORMAT_HELP}"
+    if name != name.strip():
+        return f"「{name}」 앞뒤에 공백이 있다. {FORMAT_HELP}"
+    if len(name) > MAX_NAME:
+        return f"「{name}」이 {MAX_NAME}자보다 길다. {FORMAT_HELP}"
+    kind, slash, topic = name.partition("/")
+    if not slash or "/" in topic:
+        return f"「{name}」에는 슬래시가 정확히 하나 있어야 한다. {FORMAT_HELP}"
+    if kind not in TYPES:
+        return f"「{name}」의 type 「{kind}」은 허용되지 않는다. {FORMAT_HELP}"
+    if not _NAME.fullmatch(name):
+        return (f"「{name}」의 설명 부분은 소문자 영문·숫자를 하이픈 하나로 이어야 한다 "
+                f"(한글, 대문자, 공백, 밑줄, 연속·끝 하이픈 금지). {FORMAT_HELP}")
+    words = topic.split("-")
+    if not any(c.isalpha() for c in topic):
+        return f"「{name}」의 설명에 영어 단어가 없다. {FORMAT_HELP}"
+    if any(_looks_opaque(word) for word in words):
+        return f"「{name}」에 해시처럼 읽을 수 없는 조각이 있다. {FORMAT_HELP}"
+    if all(word in _PLACEHOLDERS for word in words):
+        return f"「{name}」은 무엇을 하는 브랜치인지 알 수 없다. 요청 내용을 설명하는 단어를 써라. {FORMAT_HELP}"
+    return ""
+
+
+def is_conventional(name: str) -> bool:
+    return not conventional_problem(name)
+
+
+def suggest_branch_name(title: str, hint: str = "") -> Optional[str]:
+    """`<type>/<kebab-descriptor>` for a title, or None when it cannot be done
+    faithfully.
+
+    A last-resort offline suggestion, not a guarantee: a Korean word outside
+    the dictionary, or a title with nothing readable, gives None so the caller
+    asks for a name instead of making one up. `hint` (a task prompt, say) is
+    read only when the title cannot be rendered."""
+    for text in (title, hint.strip().splitlines()[0][:120] if hint and hint.strip() else ""):
+        words = _words(text)
+        if not words:
+            continue
+        kind = infer_type(text)
+        words = ([word for word in words if word != kind] or words)[:MAX_WORDS]
+        descriptor = ""
+        for word in words:
+            candidate = f"{descriptor}-{word}" if descriptor else word
+            if len(candidate) > MAX_DESCRIPTOR:
+                break
+            descriptor = candidate
+        name = f"{kind}/{descriptor}"
+        if is_conventional(name):
+            return name
+    return None

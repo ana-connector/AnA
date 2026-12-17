@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, Optional
 
 from packages.governance.subagent_scope import Scope
+from packages.orchestrator.branch_names import conventional_problem
 from packages.orchestrator.context import MAX_FILES as MAX_CONTEXT_FILES
 from packages.orchestrator.context import SharedContext
 from packages.orchestrator.context import parse as parse_context
@@ -63,7 +64,7 @@ If independent tasks clearly benefit from parallel work or isolation, delegate:
              "notes": "decide() returns a Rung(agent, model, effort).",
              "remember": false},
  "tasks": [
-  {"id": "t1", "title": "짧은 제목", "needs": [],
+  {"id": "t1", "title": "짧은 제목", "needs": [], "branch": "feat/short-english-topic",
    "prompt": "a self-contained instruction for this task alone",
    "scope": {"mode": "write", "paths": []}, "verify": "pytest -q tests/test_x.py"},
   {"id": "t2", "title": "다음 단계", "needs": ["t1"],
@@ -75,6 +76,10 @@ Rules:
   routes, starting on the same tier and model as the lead. Pass the optional
   task `tier` using an exact configured name when the user asks for a different tier.
   Configured tiers from lowest to highest: %(routing_tiers)s.
+- `branch` is the git branch for the task: `<type>/<kebab-case>` with meaningful
+  English words that describe the request, such as feat/config-ui-improve or
+  fix/docs-bugs (types: feat, fix, docs, refactor, test, chore, hotfix, release;
+  lowercase a-z0-9 and hyphens, one slash). Always set it.
 - `title` is what the user sees in the UI, so **write titles in Korean**.
   `prompt` is read by a sub-agent, so write it in English.
 - `scope` is the permission you grant that sub-agent (optional, defaults to full
@@ -165,13 +170,13 @@ Nothing further is needed — ANA will ask you for the user's answer next:
 
 Something the results revealed still has to be done:
 {"mode": "delegate", "tasks": [
-  {"id": "t9", "title": "짧은 제목", "needs": ["t2"],
+  {"id": "t9", "title": "짧은 제목", "needs": ["t2"], "branch": "fix/short-english-topic",
    "prompt": "a self-contained instruction", "verify": ""}
 ]}
 
 Rules:
 - Same task format as the original plan: no `agent`, Korean `title`, English `prompt`,
-  optional `scope`, `verify`, `skill` and `tier`. The default worker route is
+  optional `scope`, `verify`, `skill` and `tier`, plus the required `branch`. The default worker route is
   the same tier and model as the lead. Configured tiers from lowest to highest:
   %(routing_tiers)s.
   A plan-level `context` works here too
@@ -217,6 +222,9 @@ class PlanTask:
     # output is prose.
     verify: str = ""
     tier: str = ""
+    # The git branch the lead chose for this task (`feat/config-ui-improve`).
+    # Only a name that passes `conventional_problem` is kept.
+    branch: str = ""
 
 
 @dataclass(frozen=True)
@@ -533,6 +541,8 @@ def parse_plan(
                 else "",
                 skill=_parse_skill(raw.get("skill")),
                 tier=raw["tier"].strip()[:64] if isinstance(raw.get("tier"), str) else "",
+                branch=raw["branch"].strip() if isinstance(raw.get("branch"), str)
+                and not conventional_problem(raw["branch"].strip()) else "",
                 # Client-of-the-model data: an invented agent name would
                 # otherwise pick a subprocess that does not exist.
                 agent=agent if agent in AGENTS else "auto",

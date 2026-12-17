@@ -40,6 +40,16 @@ def test_lists_the_five_branch_tools():
     assert names == [LIST, CREATE, RENAME, MERGE, DELETE]
 
 
+def test_create_without_a_valid_branch_fails_before_any_http_call():
+    for branch in ("", "feat/work", "Feat/X", "feat/로그인"):
+        response = handle({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": CREATE, "arguments": {"name": "인증", "branch": branch}},
+        })
+        assert response["result"]["isError"] is True
+        assert "nothing was created" in response["result"]["content"][0]["text"]
+
+
 def test_create_without_a_name_fails_before_any_http_call():
     response = handle({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -223,7 +233,7 @@ def test_an_agent_creates_merges_and_deletes_in_its_own_project(client, tmp_path
     project_id = asyncio.run(setup())
     headers = {"x-ana-gate-token": _token_for(client, project_id)}
 
-    created = client.post("/gate/branches", json={"name": "auth"}, headers=headers).json()
+    created = client.post("/gate/branches", json={"name": "auth", "branch": "feat/auth"}, headers=headers).json()
     assert created["parent_id"] == project_id
 
     renamed = client.patch(

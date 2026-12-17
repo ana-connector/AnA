@@ -241,10 +241,10 @@ def test_delegate_endpoint_forwards_explicit_branch_names(client):
     session.delegate_worker = delegate
     response = client.post(
         "/gate/delegate", headers={"x-ana-gate-token": session.token},
-        json={"title": "작업", "prompt": "Do it", "name": "Readable", "branch": "feat/work", "tier": "High"},
+        json={"title": "작업", "prompt": "Do it", "name": "Readable", "branch": "feat/readable-task", "tier": "High"},
     )
     assert response.status_code == 200
-    assert called == [("작업", "Do it", "", "Readable", "feat/work", "High")]
+    assert called == [("작업", "Do it", "", "Readable", "feat/readable-task", "High")]
 
 
 def test_lead_can_call_delegate_mcp_but_worker_cannot(client):

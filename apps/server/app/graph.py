@@ -1196,7 +1196,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                     raise RuntimeError(f"「{worker_tier or '기본 자동'}」에서 사용할 수 있는 하위 에이전트가 없습니다.")
                 worker_route = worker_routes[0]
                 create_branch = configurable.get("create_task_branch")
-                branch = await create_branch(task.title) if create_branch else None
+                branch = await create_branch(task.title, task.branch, task.prompt) if create_branch else None
                 tree = (
                     await worktrees.create(workspace_dir, task.id, thread_id=thread_id)
                     if workspace_dir and create_branch is None
