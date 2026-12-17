@@ -27,8 +27,8 @@ async def repository(path: str) -> str:
     return repo
 
 
-async def github(method: str, route: str, *, payload: dict | None = None, authenticated: bool = False):
-    token = os.environ.get("ANA_GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+async def github(method: str, route: str, *, payload: dict | None = None, authenticated: bool = False, token: str = ""):
+    token = token or os.environ.get("ANA_GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if method != "GET" and not token:
         raise HTTPException(503, "GitHub 변경 작업에는 서버의 ANA_GITHUB_TOKEN 설정이 필요합니다.")
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}

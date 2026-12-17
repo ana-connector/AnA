@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronDownIcon, TerminalIcon, PencilIcon, FileTextIcon, SearchIcon, WrenchIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
@@ -11,7 +11,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import { ActivityLattice } from "@/components/workbench-controls";
+import CallChip from "@/components/react-bits/CallChip";
+import LatticeLoader from "@/components/react-bits/LatticeLoader";
+import ThoughtLine from "@/components/react-bits/ThoughtLine";
 import type { ToolEvent, ToolRun } from "@/hooks/useChatSocket";
 import { formatDuration, toolDisplay, toolSummary } from "@/lib/tool-display";
 import { Reasoning } from "@/components/reasoning";
@@ -136,21 +138,32 @@ export function ToolCalls({
           type="button"
           onClick={toggle}
           aria-expanded={open}
+          aria-label={`작업 ${count}회${active ? " · 실행 중" : ""}`}
           className="workspace-action workbench-touch flex min-w-0 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-lg py-2 text-left text-base text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronDownIcon
             className={cn("size-4 shrink-0 motion-safe:transition-transform", !open && "-rotate-90")}
           />
-          {active && <ActivityLattice />}
-          <span className="shrink-0 font-medium text-foreground">{active ? `${formatDuration(now - (tools[0]?.started_at_ms ?? observedStart))} 동안 작업 중` : `작업 ${count}회`}</span>
+          <LatticeLoader
+            label={`작업 ${count}회 · 실행 중`}
+            doneLabel={`작업 ${count}회`}
+            errorLabel={`작업 ${count}회 · 거부됨`}
+            status={active ? "working" : denied > 0 ? "error" : "done"}
+            showTimer={active}
+            elapsed={Math.max(0, now - (tools[0]?.started_at_ms ?? observedStart)) / 1000}
+            cellSize={4}
+            fontSize={14}
+          />
           {denied > 0 && <span className="shrink-0 text-destructive">거부 {denied}</span>}
           {pending > 0 && <span className="shrink-0">승인 대기 {pending}</span>}
           {/* Closed, the card still says what the last thing it ran was: a bare
               count tells you nothing about whether to open it. */}
-          {!open && !active && <span className="min-w-0 flex-1 basis-28 truncate text-sm" title={lastLabel}>{lastLabel}</span>}
         </button>
 
-        {open && reasoning && <Reasoning text={reasoning} />}
+        {!open && <ThoughtLine label={lastLabel} doneLabel={lastLabel} working={active}
+          glyph="none" showTimer={false} collapsible={false} fontSize={13}
+          className="ana-thought-line min-w-0 max-w-full" />}
+        {open && reasoning && <Reasoning text={reasoning} streaming={active} />}
         {open && loadingRows && rows.length === 0 && (
           <p className="px-3 py-2 text-sm text-muted-foreground">불러오는 중…</p>
         )}
@@ -160,33 +173,30 @@ export function ToolCalls({
             {rows.map((tool, index) => {
               const isDeny = tool.verdict === "deny";
               const summary = toolSummary(tool.tool_name, tool.input);
-              const Icon = { terminal: TerminalIcon, edit: PencilIcon, read: FileTextIcon, search: SearchIcon, tool: WrenchIcon }[summary.icon];
-              const duration = tool.started_at_ms != null && tool.ended_at_ms != null ? tool.ended_at_ms - tool.started_at_ms : 0;
+              const running = active && index === rows.length - 1 && tool.ended_at_ms == null && tool.verdict !== "deny";
+              const icon = summary.icon === "read" ? "file" : summary.icon === "tool" ? "terminal" : summary.icon;
               return (
                 <button
                   key={tool.tool_use_id ?? index}
                   type="button"
                   onClick={() => show(tool)}
                   className={cn(
-                    "workspace-action workbench-touch tool-call-chip flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-2 text-left text-base text-muted-foreground hover:bg-accent",
+                    "workspace-action workbench-touch flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-2 text-left text-base text-muted-foreground hover:bg-accent",
                     "focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
                   )}
                   data-verdict={tool.verdict}
                 >
-                  <Icon
-                    className={cn(
-                      "mt-1 size-4 shrink-0",
-                      isDeny ? "text-destructive" : "text-muted-foreground"
-                    )}
+                  <CallChip
+                    icon={icon}
+                    name={tool.tool_name}
+                    argument={tool.started_at_ms != null && tool.ended_at_ms != null && tool.ended_at_ms - tool.started_at_ms >= 10_000
+                      ? `${summary.label} · ${formatDuration(tool.ended_at_ms - tool.started_at_ms)}` : summary.label}
+                    status={isDeny ? "error" : running ? "running" : tool.verdict === "pending" ? "idle" : "done"}
+                    showTimer={running}
+                    surfaceColor="var(--card)"
+                    size={34}
+                    className="max-w-full"
                   />
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate",
-                      isDeny && "text-destructive line-through decoration-destructive/40"
-                    )}
-                  >
-                    {summary.label}{duration >= 10000 ? ` · ${formatDuration(duration)} 소요` : ""}
-                  </span>
                   {tool.verdict !== "allow" ? (
                     <Badge variant={isDeny ? "destructive" : "outline"} className="shrink-0">
                       {VERDICT_LABEL[tool.verdict] ?? tool.verdict}

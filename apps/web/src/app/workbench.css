@@ -182,3 +182,34 @@
   43% { opacity: 0; transform: translate(-4px,4px); }
   100% { opacity: 1; transform: translate(0,0); }
 }
+
+
+/* Keep upstream React Bits motion while fitting long project/tool text. */
+.ana-thought-line .thought-line__head,
+.ana-thought-line .thought-line__label,
+.ana-thought-line .thought-line__text,
+.ana-thought-line .thought-line__steps {
+  min-width: 0;
+  max-width: 100%;
+  width: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ana-thought-line .thought-line__head {
+  width: 100%;
+}
+
+.ana-thought-line .thought-line__label {
+  flex: 1;
+}
+
+.ana-thought-line .thought-line__step {
+  align-items: flex-start;
+}
+
+.ana-thought-line .thought-line__mark,
+.ana-thought-line .thought-line__timer,
+.ana-thought-line .thought-line__chevron {
+  flex-shrink: 0;
+}

@@ -29,6 +29,7 @@ from apps.server.app.workspace_files import router as workspace_files_router
 from apps.server.app import scheduler
 from apps.server.app.runners import RunnerRegistry
 from apps.server.app.gate import router as gate_router
+from apps.server.app.workspace_import import router as workspace_import_router
 from apps.server.app.graph import build_graph
 from apps.server.app.usage_sync import sync_usage
 from apps.server.app.websocket import allowed_origins, build_adapter, router as chat_router
@@ -235,6 +236,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="ANA Core Loop", lifespan=lifespan)
 app.include_router(chat_router)
 app.include_router(gate_router)
+app.include_router(workspace_import_router)
 app.include_router(capabilities_router)
 app.include_router(workspace_files_router)
 app.include_router(workspace_development_router)
@@ -287,7 +289,9 @@ async def healthz() -> dict[str, str]:
 
 
 class WorkspaceCreate(BaseModel):
-    name: str
+    name: str = ""
+    branch: str = ""
+    reuse_existing: bool = False
     # Optional: an existing project directory to adopt. Left out, ANA makes one
     # under ANA_WORKSPACE_ROOT named after the workspace.
     path: str | None = None
@@ -342,28 +346,14 @@ async def workspace_agents(request: Request, workspace_id: str) -> dict:
 
 @app.post("/workspaces")
 async def add_workspace(request: Request, body: WorkspaceCreate) -> dict:
+    if body.clone_url:
+        from apps.server.app.workspace_import import import_repository
+        return await import_repository(
+            request, url=body.clone_url, name=body.name, path=body.path,
+            branch=body.branch, reuse_existing=body.reuse_existing,
+        )
     if not body.name.strip():
         raise HTTPException(status_code=422, detail="workspace name is required")
-    if body.clone_url:
-        from apps.server.app.workspace_git import git, github_url
-        from pathlib import Path
-        import uuid
-
-        url = github_url(body.clone_url)
-        if body.path:
-            destination = Path(body.path).expanduser()
-            if not destination.is_absolute():
-                raise HTTPException(422, "클론할 폴더는 절대 경로여야 합니다.")
-        else:
-            root = Path(workspace_root())
-            root.mkdir(parents=True, exist_ok=True)
-            destination = root / f"clone-{uuid.uuid4().hex[:12]}"
-        if destination.exists() or destination.is_symlink():
-            raise HTTPException(409, "클론할 폴더가 이미 있습니다. 기존 파일은 변경하지 않았습니다.")
-        if not destination.parent.is_dir():
-            raise HTTPException(422, "클론할 폴더의 상위 폴더가 존재하지 않습니다.")
-        await git(str(destination.parent), "clone", "--", url, str(destination))
-        body.path = str(destination)
     try:
         workspace = await create_workspace(
             request.app.state.pool, name=body.name, path=body.path

@@ -407,17 +407,19 @@ export async function saveWorkspaceFile(
   );
 }
 
-export async function createWorkspace(name: string, path?: string, cloneUrl?: string) {
+export async function createWorkspace(name: string, path?: string, cloneUrl?: string,
+  options?: { branch?: string; reuseExisting?: boolean }) {
   const response = await fetch(`${apiBase()}/workspaces`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name, path: path?.trim() || null, clone_url: cloneUrl?.trim() || null }),
+    body: JSON.stringify({ name, path: path?.trim() || null, clone_url: cloneUrl?.trim() || null,
+      branch: options?.branch || "", reuse_existing: options?.reuseExisting ?? false }),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(body?.detail || `워크스페이스 생성 실패: ${response.status}`);
   }
-  return (await response.json()) as { id: string; name: string; path: string };
+  return (await response.json()) as { id: string; name: string; path: string; icon: string; reused?: boolean };
 }
 
 /** A feature branch of `projectId`: its own checkout, lead agent and
@@ -807,4 +809,31 @@ export function saveRouting(ladders: RoutingLadders): Promise<RoutingConfig> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(ladders),
   });
+}
+
+export type GitHubRepository = {
+  name: string;
+  full_name: string;
+  url: string;
+  clone_url: string;
+  description: string;
+  private: boolean;
+  default_branch: string;
+  empty: boolean;
+};
+
+export type GitHubRepositoryDetails = GitHubRepository & {
+  branches: string[];
+  next_page: number | null;
+  existing: Array<Pick<WorkspaceSummary, "id" | "name" | "path" | "icon" | "branch" | "archived">>;
+};
+
+export function fetchGitHubRepositories(page = 1) {
+  return api<{ connected: boolean; repositories: GitHubRepository[]; next_page: number | null }>(
+    `/github/repositories?page=${page}`,
+  );
+}
+
+export function fetchGitHubRepository(url: string, signal?: AbortSignal, page = 1) {
+  return api<GitHubRepositoryDetails>(`/github/repository?${new URLSearchParams({ url, page: String(page) })}`, { signal });
 }

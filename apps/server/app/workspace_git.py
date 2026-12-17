@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import os
 import re
+import signal
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -15,24 +16,26 @@ PATCH_LIMIT = 512 * 1024
 
 def github_url(value: str) -> str:
     value = value.strip()
-    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([A-Za-z0-9_-][A-Za-z0-9_.-]*)/([A-Za-z0-9_-][A-Za-z0-9_.-]*?)(?:\.git)?/?", value)
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([A-Za-z0-9_-][A-Za-z0-9_.-]*)/([A-Za-z0-9_.-]+?)(?:\.git)?/?", value)
     if not match or match.group(2) in (".", ".."):
         raise HTTPException(422, "GitHub 저장소 HTTPS 또는 SSH 주소를 입력하세요 (토큰 제외).")
     return value
 
 
-async def git(path: str, *args: str, allowed=(0,), limit=PATCH_LIMIT) -> str:
+async def git(path: str, *args: str, allowed=(0,), limit=PATCH_LIMIT,
+              timeout: float = 45, env: dict | None = None) -> str:
     """Read bounded output and treat a literal git path as a single pathspec."""
     try:
         process = await asyncio.create_subprocess_exec(
             "git", "--literal-pathspecs", *args, cwd=path,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(env or {})},
+            start_new_session=True,
         )
     except OSError as exc:
         raise HTTPException(422, "등록된 Git 체크아웃을 열 수 없습니다.") from exc
     try:
-        async with asyncio.timeout(45):
+        async with asyncio.timeout(timeout):
             output = bytearray()
             while chunk := await process.stdout.read(16384):
                 output.extend(chunk)
@@ -44,7 +47,7 @@ async def git(path: str, *args: str, allowed=(0,), limit=PATCH_LIMIT) -> str:
     finally:
         if process.returncode is None:
             with contextlib.suppress(ProcessLookupError):
-                process.kill()
+                os.killpg(process.pid, signal.SIGKILL)
             await process.wait()
     text = output.decode("utf-8", errors="replace")
     if code not in allowed:

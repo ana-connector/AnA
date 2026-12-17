@@ -34,10 +34,13 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## React Bits Prompt Bar and Context Meter
+## React Bits components
 
 The [Prompt Bar](https://reactbits.dev/micro/prompt-bar) and
-[Context Meter](https://reactbits.dev/micro/context-meter) in
+[Context Meter](https://reactbits.dev/micro/context-meter),
+[Call Chip](https://reactbits.dev/c/micro/call-chip),
+[Lattice Loader](https://reactbits.dev/c/micro/lattice-loader), and
+[Thought Line](https://reactbits.dev/c/micro/thought-line) in
 `apps/web/src/components/react-bits/` are adapted from React Bits, Copyright
 (c) 2026 David Haz. The upstream license is included at
 [`apps/web/src/components/react-bits/LICENSE.md`](apps/web/src/components/react-bits/LICENSE.md).

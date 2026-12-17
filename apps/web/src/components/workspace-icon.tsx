@@ -25,7 +25,7 @@ export function WorkspaceIcon({
         src={icon}
         alt=""
         aria-hidden
-        className={cn("size-4 shrink-0 rounded-[3px] object-contain", className)}
+        className={cn("size-4 shrink-0 object-contain", className)}
       />
     );
   }
