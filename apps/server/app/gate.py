@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import time
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -56,6 +56,7 @@ from packages.governance.secrets import (
     load_secrets,
     mask,
     put_secret,
+    reveal_secret,
     scan_for_secrets,
     valid_secret_name,
 )
@@ -979,6 +980,20 @@ async def upsert_secret(request: Request, body: SecretUpsert):
         value=body.value,
     )
     return {"status": "ok", "name": body.name, "scope": body.scope}
+
+
+@router.get("/secrets/{scope}/{name}/reveal")
+async def get_secret_value(request: Request, response: Response, scope: str, name: str):
+    try:
+        value = await reveal_secret(
+            request.app.state.pool, request.app.state.secret_cipher, scope=scope, name=name
+        )
+    except ValueError:
+        raise HTTPException(status_code=409, detail="stored secret cannot be decrypted") from None
+    if value is None:
+        raise HTTPException(status_code=404, detail="no such secret")
+    response.headers["Cache-Control"] = "no-store"
+    return {"value": value}
 
 
 @router.delete("/secrets/{scope}/{name}")

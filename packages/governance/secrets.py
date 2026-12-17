@@ -147,6 +147,19 @@ async def list_secrets(pool: AsyncConnectionPool, *, scope: Optional[str] = None
     return [{"scope": r[0], "name": r[1], "updated_at": r[2].isoformat()} for r in rows]
 
 
+async def reveal_secret(
+    pool: AsyncConnectionPool, cipher: SecretCipher, *, scope: str, name: str
+) -> str | None:
+    """Read one exact credential for an explicit management UI request."""
+    async with pool.connection() as conn:
+        cur = await conn.execute(
+            "SELECT value_encrypted FROM secrets WHERE scope = %s AND name = %s",
+            (scope, name),
+        )
+        row = await cur.fetchone()
+    return cipher.decrypt(row[0]) if row else None
+
+
 async def load_secrets(
     pool: AsyncConnectionPool, cipher: SecretCipher, *, scope: Optional[str] = None
 ) -> list[Secret]:

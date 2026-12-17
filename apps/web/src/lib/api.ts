@@ -679,6 +679,14 @@ export async function fetchSecrets(): Promise<{ secrets: SecretRow[]; keyPersist
   return { secrets: body.secrets, keyPersistent: body.key_persistent !== false };
 }
 
+export async function revealSecret(scope: string, name: string): Promise<string> {
+  const body = await api<{ value: string }>(
+    `/secrets/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/reveal`,
+    { cache: "no-store" },
+  );
+  return body.value;
+}
+
 export async function saveSecret(secret: {
   name: string;
   value: string;

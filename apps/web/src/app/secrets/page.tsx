@@ -6,6 +6,7 @@ import {
   ApiError,
   deleteSecret,
   fetchSecrets,
+  revealSecret,
   saveSecret,
   type SecretRow,
 } from "@/lib/api";
@@ -39,6 +40,7 @@ import {
 import { notify } from "@/lib/notify";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PageShell } from "@/components/page-shell";
+import KeyReveal from "@/components/react-bits/KeyReveal";
 
 export default function SecretsPage() {
   const [secrets, setSecrets] = useState<SecretRow[] | null>(null);
@@ -47,6 +49,8 @@ export default function SecretsPage() {
   const [scope, setScope] = useState("global");
   const [error, setError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<SecretRow | null>(null);
+  const [revealed, setRevealed] = useState<{ key: string; value: string } | null>(null);
+  const [revealLoading, setRevealLoading] = useState<string | null>(null);
   // Whether what is stored here survives a restart. It does not when
   // ANA_SECRET_KEY is unset: the cipher takes a random key per process.
   const [keyPersistent, setKeyPersistent] = useState(true);
@@ -104,6 +108,7 @@ export default function SecretsPage() {
 
   const remove = async (row: SecretRow) => {
     setPendingDelete(null);
+    setRevealed(null);
     try {
       await deleteSecret(row.scope, row.name);
       notify.success(`${row.name} 삭제됨`);
@@ -111,6 +116,23 @@ export default function SecretsPage() {
       notify.error("삭제하지 못했습니다", cause instanceof Error ? cause.message : String(cause));
     }
     void refresh();
+  };
+
+  const reveal = async (row: SecretRow) => {
+    const key = `${row.scope}/${row.name}`;
+    setRevealed(null);
+    setRevealLoading(key);
+    try {
+      const secretValue = await revealSecret(row.scope, row.name);
+      setRevealed({ key, value: secretValue });
+    } catch (cause) {
+      const status = cause instanceof ApiError ? cause.status : 0;
+      notify.error("값을 볼 수 없습니다", status === 409
+        ? "암호화 키가 바뀌었거나 없어졌습니다. 값을 다시 저장하세요."
+        : status === 404 ? "시크릿이 삭제됐습니다." : "요청에 실패했습니다.");
+    } finally {
+      setRevealLoading(null);
+    }
   };
 
   const invalidName = name.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
@@ -121,10 +143,9 @@ export default function SecretsPage() {
       description="등록한 값은 두 CLI의 환경변수로 주입됩니다. 그 값을 그대로 밖으로 내보내는 명령은 게이트가 차단하고, 감사 로그에는 마스킹해 기록합니다."
     >
       <Alert>
-        <AlertTitle>값은 저장한 뒤 다시 볼 수 없습니다</AlertTitle>
+        <AlertTitle>저장한 값을 다시 볼 수 있습니다</AlertTitle>
         <AlertDescription>
-          서버는 값을 암호화해 저장하고 되돌려주지 않습니다. 바꾸려면 같은 이름으로 다시
-          저장하세요.
+          목록에서 값을 불러온 뒤 보기 버튼을 누르고 있는 동안 표시됩니다.
         </AlertDescription>
       </Alert>
 
@@ -174,7 +195,7 @@ export default function SecretsPage() {
                   type="password"
                   value={value}
                   onChange={(e) => setValue(e.target.value)}
-                  placeholder="저장 후에는 표시되지 않습니다"
+                  placeholder="저장 후 목록에서 다시 볼 수 있습니다"
                 />
               </Field>
 
@@ -225,6 +246,7 @@ export default function SecretsPage() {
             <TableRow>
               <TableHead>이름</TableHead>
               <TableHead className="w-32">스코프</TableHead>
+              <TableHead>값</TableHead>
               <TableHead className="w-28">수정</TableHead>
               <TableHead className="w-12" />
             </TableRow>
@@ -235,6 +257,15 @@ export default function SecretsPage() {
                 <TableCell className="font-mono">{row.name}</TableCell>
                 <TableCell>
                   <Badge variant="secondary">{row.scope}</Badge>
+                </TableCell>
+                <TableCell>
+                  {revealed?.key === `${row.scope}/${row.name}` ? (
+                    <KeyReveal value={revealed.value} label={row.name} onCopyError={() => notify.error("복사하지 못했습니다")} />
+                  ) : (
+                    <Button size="sm" variant="outline" disabled={revealLoading !== null} onClick={() => void reveal(row)}>
+                      {revealLoading === `${row.scope}/${row.name}` ? "불러오는 중" : "값 불러오기"}
+                    </Button>
+                  )}
                 </TableCell>
                 <TableCell className="text-muted-foreground">
                   <Tooltip>
