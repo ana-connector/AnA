@@ -30,7 +30,7 @@ async def test_branch_gets_its_own_checkout_inside_the_project(repo):
     checkout = await branches.create(str(repo), "auth")
 
     assert Path(checkout.path) == repo / ".ana" / "branches" / "auth"
-    assert checkout.branch == "ana/branch/auth"
+    assert checkout.branch == "feat/auth"
     assert checkout.base_branch == "main"
     (Path(checkout.path) / "a.txt").write_text("from auth\n", encoding="utf-8")
     assert (repo / "a.txt").read_text(encoding="utf-8") == "base\n"
@@ -47,6 +47,13 @@ async def test_explicit_git_branch_name_is_validated_and_never_reused(repo):
         await branches.create(str(repo), "third", branch_name="bad branch")
     assert not (repo / ".ana" / "branches" / "second").exists()
     assert not (repo / ".ana" / "branches" / "third").exists()
+
+
+async def test_an_existing_legacy_branch_name_is_still_accepted_when_explicit(repo):
+    checkout = await branches.create(str(repo), "auth", branch_name="ana/branch/auth")
+
+    assert checkout.branch == "ana/branch/auth"
+    assert await branches.unmerged_commits(checkout) == 0
 
 
 async def test_two_branches_work_in_parallel_without_touching_each_other(repo):

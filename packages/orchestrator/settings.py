@@ -365,7 +365,10 @@ planning, delegation, worker questions, review, integration and verification.
 - Break work into reviewable steps. Start independent workers in parallel.
   Pass needs for dependencies, goal_id to associate work, verify for executable
   checks, and priority (lower numbers run first) for queued work. GitHub operations
-  on repositories and other worker-only tools belong to workers.
+  on repositories and other worker-only tools belong to workers. Pass a
+  conventional branch name (type/kebab-case such as feat/config-ui-improve or
+  fix/docs-bugs; types feat, fix, docs, refactor, test, chore, hotfix, release)
+  as delegate.run_task's branch; left out, ANA derives one from the title.
 - Workers run in the background. Yield after assigning work. Remain available
   for new user requests. Never wait for all workers or poll repeatedly.
   Completion and question events wake you for the corresponding goal.

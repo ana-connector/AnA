@@ -232,9 +232,11 @@ A branch is a workspace with a parent. There is no second table and no second
 id space, so it gets a lead agent, a conversation, a system prompt, an icon,
 the archive and the gate's confinement the same way a workspace does.
 
-- The checkout is a git worktree at `<project>/.ana/branches/<name>`, on the
-  branch `ana/branch/<name>`. The checkout stays available until the branch is
-  removed.
+- The checkout is a git worktree at `<project>/.ana/branches/<name>`, on a
+  conventional branch such as `feat/config-ui-improve` or `fix/docs-bugs`: an
+  explicit name is used as given, otherwise `<type>/<kebab-case>` is derived from
+  the title and a clashing name gets `-2`. Existing `ana/branch/*` branches keep
+  working. The checkout stays available until the branch is removed.
 - The sidebar lists branches indented under their project. The project row
   *is* `main`: clicking it opens main's conversation, as it always has.
 - You or the lead can merge into the base branch

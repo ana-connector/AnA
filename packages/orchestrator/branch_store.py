@@ -12,6 +12,7 @@ from typing import Optional
 from psycopg_pool import AsyncConnectionPool
 
 from packages.orchestrator import branches, worktrees
+from packages.orchestrator.branch_names import branch_name_for
 from packages.orchestrator.branches import BranchCheckout, BranchError, MergeOutcome
 from packages.orchestrator.workspaces import (
     BRANCH_ID_SEPARATOR,
@@ -50,13 +51,15 @@ async def create_branch(
     start_ref: str = "",
     compare_ref: str | None = None,
     auto_commit: bool = True,
+    hint: str = "",
 ) -> Workspace:
     """A feature branch of `project_id`: a checkout, and the row that gives it
     a conversation.
 
     `name` is the label people read ("add some Feature"); `branch` is the git
-    branch ("feat/abc"), derived from the label when the caller leaves it
-    out."""
+    branch ("feat/abc"). Left out, a conventional `<type>/<topic>` name is
+    derived from the label, falling back to `hint` (the task prompt) when the
+    label has nothing readable in it."""
     if not name.strip():
         raise BranchError("브랜치 이름이 필요하다.")
     project = await get_workspace(pool, project_id)
@@ -75,6 +78,7 @@ async def create_branch(
 
     slug, checkout = await _create_checkout(
         project.path, branches.slug_for(name), branch_name=(branch or "").strip() or None,
+        generated_name=branch_name_for(name, hint),
         allow_dirty=allow_dirty or bool(start_ref), start_ref=start_ref,
         auto_commit=auto_commit,
     )
@@ -109,6 +113,7 @@ async def create_branch(
 
 async def _create_checkout(
     project_path: str, slug: str, *, branch_name: Optional[str] = None,
+    generated_name: str = "",
     allow_dirty: bool = False,
     start_ref: str = "",
     auto_commit: bool = True,
@@ -122,7 +127,8 @@ async def _create_checkout(
 
     A git branch name the caller *chose* is never de-duplicated: silently
     creating `feat/abc-2` for someone who asked for `feat/abc` is worse than
-    telling them the name is taken."""
+    telling them the name is taken. A name ANA derived is different: it gets a
+    short numeric suffix (`feat/abc-2`) the same way the directory slug does."""
     if start_ref:
         await branches.resolve_commit(project_path, start_ref)
     if branch_name:
@@ -132,9 +138,12 @@ async def _create_checkout(
         )
     for suffix in range(1, 100):
         candidate = slug if suffix == 1 else f"{slug}-{suffix}"
+        generated = generated_name and (
+            generated_name if suffix == 1 else f"{generated_name}-{suffix}"
+        )
         try:
             return candidate, await branches.create(
-                project_path, candidate, allow_dirty=allow_dirty,
+                project_path, candidate, branch_name=generated or None, allow_dirty=allow_dirty,
                 start_ref=start_ref, auto_commit=auto_commit,
             )
         except BranchError:

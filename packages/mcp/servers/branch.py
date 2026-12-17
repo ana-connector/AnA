@@ -80,10 +80,11 @@ TOOLS = [
                 "branch": {
                     "type": "string",
                     "description": (
-                        "The git branch name, e.g. \"feat/abc\". Follow the "
-                        "repository's existing convention. Left out, it is "
-                        "derived from the label, which for a label with no "
-                        "ASCII in it is a digest nobody can read — so give it."
+                        "The git branch name in the type/kebab-case convention, "
+                        "e.g. \"feat/config-ui-improve\" or \"fix/docs-bugs\" "
+                        "(types: feat, fix, docs, refactor, test, chore, hotfix, "
+                        "release). Follow the repository's existing convention. "
+                        "Left out, ANA derives one from the label."
                     ),
                 },
             },

@@ -45,11 +45,13 @@ from pathlib import Path
 from typing import Optional
 
 from packages.orchestrator import worktrees
+from packages.orchestrator.branch_names import branch_name_for
 from packages.orchestrator.workspaces import slugify
 
 BRANCHES_DIRNAME = os.path.join(".ana", "branches")
-# Deliberately not worktrees.BRANCH_PREFIX: those branches are disposable and
-# deleted at the end of a turn, these are the user's work.
+# What branches were called before they got conventional names. New branches
+# no longer use it; existing `ana/branch/*` rows are ordinary branches whose
+# name is stored on the row, so nothing needs to recognise the prefix.
 BRANCH_PREFIX = "ana/branch"
 
 
@@ -162,6 +164,12 @@ def slug_for(name: str) -> str:
     return f"branch-{digest}"
 
 
+def _derived_name(slug: str) -> str:
+    """The branch for a checkout slug nobody named a branch for. A digest slug
+    (`branch-1a2b3c4d`) says nothing, so it is not carried into the name."""
+    return "feat/work" if re.fullmatch(r"branch-[0-9a-f]{8}", slug) else branch_name_for(slug.replace("-", " "))
+
+
 async def can_branch(project_path: str, *, allow_dirty: bool = False) -> str:
     """"" when the project can host branches, otherwise why it cannot.
 
@@ -227,7 +235,8 @@ async def create(
 
     `slug` names the checkout's directory; `branch_name` is the git branch,
     which the user may choose (`feat/abc`) rather than have derived from a
-    label. Two names on purpose: a label is for people and reads in their own
+    label. Left out, a conventional `<type>/<topic>` name is derived from the
+    slug. Two names on purpose: a label is for people and reads in their own
     language, a branch name is for git and has to survive its rules.
 
     With `auto_commit` and no explicit `start_ref`, uncommitted project
@@ -240,7 +249,7 @@ async def create(
         raise BranchError(reason)
 
     base = await worktrees.current_branch(project_path)
-    branch = (branch_name or "").strip() or f"{BRANCH_PREFIX}/{slug}"
+    branch = (branch_name or "").strip() or _derived_name(slug)
     invalid = await valid_branch_name(project_path, branch)
     if invalid:
         raise BranchError(invalid)
