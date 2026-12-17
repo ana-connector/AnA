@@ -102,6 +102,11 @@
     animation: workbench-turn 1.3s linear infinite;
   }
 
+  .tool-call-chip { position: relative; overflow: hidden; }
+  .tool-call-chip::after { content: ""; position: absolute; inset: auto 0 0; height: 2px; transform-origin: left; transform: scaleX(0); background: currentColor; opacity: .25; animation: tool-chip-wipe 900ms ease-out both; }
+  .tool-call-chip[data-verdict="deny"]::after { color: var(--destructive); animation: tool-chip-wipe 900ms ease-out both, tool-chip-shake 300ms ease-in-out 900ms; }
+  @keyframes tool-chip-wipe { to { transform: scaleX(1); } }
+  @keyframes tool-chip-shake { 25%, 75% { translate: 2px 0; } 50% { translate: -2px 0; } }
   .workbench-lattice > span {
     background: currentColor;
     animation: workbench-signal 1.2s ease-in-out infinite alternate;

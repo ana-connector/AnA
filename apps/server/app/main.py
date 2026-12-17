@@ -291,6 +291,7 @@ class WorkspaceCreate(BaseModel):
     # Optional: an existing project directory to adopt. Left out, ANA makes one
     # under ANA_WORKSPACE_ROOT named after the workspace.
     path: str | None = None
+    clone_url: str | None = None
 
 
 class WorkspaceRename(BaseModel):
@@ -343,6 +344,26 @@ async def workspace_agents(request: Request, workspace_id: str) -> dict:
 async def add_workspace(request: Request, body: WorkspaceCreate) -> dict:
     if not body.name.strip():
         raise HTTPException(status_code=422, detail="workspace name is required")
+    if body.clone_url:
+        from apps.server.app.workspace_git import git, github_url
+        from pathlib import Path
+        import uuid
+
+        url = github_url(body.clone_url)
+        if body.path:
+            destination = Path(body.path).expanduser()
+            if not destination.is_absolute():
+                raise HTTPException(422, "클론할 폴더는 절대 경로여야 합니다.")
+        else:
+            root = Path(workspace_root())
+            root.mkdir(parents=True, exist_ok=True)
+            destination = root / f"clone-{uuid.uuid4().hex[:12]}"
+        if destination.exists() or destination.is_symlink():
+            raise HTTPException(409, "클론할 폴더가 이미 있습니다. 기존 파일은 변경하지 않았습니다.")
+        if not destination.parent.is_dir():
+            raise HTTPException(422, "클론할 폴더의 상위 폴더가 존재하지 않습니다.")
+        await git(str(destination.parent), "clone", "--", url, str(destination))
+        body.path = str(destination)
     try:
         workspace = await create_workspace(
             request.app.state.pool, name=body.name, path=body.path

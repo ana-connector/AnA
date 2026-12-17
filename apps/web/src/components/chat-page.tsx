@@ -602,7 +602,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                       // label above each. A right-aligned bubble split the
                       // transcript into two columns, which is a chat app's
                       // shape, not a record of work.
-                      <div className="flex min-w-0 flex-col gap-1">
+                      <div className="flex min-w-0 flex-col items-end gap-1">
                         <div className="flex items-center gap-2 text-xs tracking-wide text-muted-foreground">
                           <span>{message.internal ? "시스템" : "나"}</span>
                           {message.at ? (
@@ -618,7 +618,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                         </div>
                         {/* The user's own text is not markdown; showing it
                             verbatim keeps their formatting intact. */}
-                        <p className="min-w-0 font-medium whitespace-pre-wrap">{message.text}</p>
+                        <p className="max-w-[85%] min-w-0 rounded-2xl rounded-tr-sm bg-muted px-4 py-2.5 text-left whitespace-pre-wrap wrap-anywhere">{message.text}</p>
                         {message.clientId && (tasksByPrompt.get(message.clientId)?.length ?? 0) > 0 && <section aria-label="하위 작업" className="mt-2 space-y-2">
                           <p className="text-xs font-medium text-muted-foreground">
                             완료 {tasksByPrompt.get(message.clientId)?.filter((task) => task.status === "done").length}/{tasksByPrompt.get(message.clientId)?.length}

@@ -64,7 +64,7 @@ class Checkout(BaseModel):
 
 
 class GitAction(BaseModel):
-    action: Literal["stage", "unstage", "commit", "push", "merge"]
+    action: Literal["stage", "unstage", "commit", "push", "pull", "fetch", "merge"]
     path: str = Field(default="", max_length=4096)
     message: str = Field(default="", max_length=4000)
 
@@ -93,6 +93,42 @@ class GitHubAction(BaseModel):
 
 
 BASE = "/workspaces/{workspace_id}/development"
+
+
+class Remote(BaseModel):
+    url: str = Field(min_length=1, max_length=2048)
+
+
+@router.get(BASE + "/remote")
+async def remote_status(request: Request, workspace_id: str) -> dict:
+    workspace = await find_workspace(request.app, workspace_id)
+    root = workspace.path
+    url = (await git.git(root, "remote", "get-url", "origin", allowed=(0, 2, 128))).strip()
+    if url.startswith("error:") or url.startswith("fatal:"):
+        url = ""
+    # Never expose embedded credentials from pre-existing remotes.
+    if "@" in url and url.startswith("https://"):
+        url = "설정된 주소에 인증 정보가 포함되어 표시할 수 없습니다."
+    upstream = (await git.git(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", allowed=(0, 128))).strip()
+    if upstream.startswith("fatal:"):
+        upstream = ""
+    ahead = behind = None
+    if upstream:
+        counts = (await git.git(root, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")).split()
+        ahead, behind = map(int, counts)
+    return {"url": url, "upstream": upstream, "ahead": ahead, "behind": behind}
+
+
+@router.post(BASE + "/remote")
+async def add_remote(request: Request, workspace_id: str, body: Remote) -> dict:
+    workspace = await find_workspace(request.app, workspace_id)
+    url = git.github_url(body.url)
+    async with worktrees.merge_lock_for(workspace.path):
+        existing = (await git.git(workspace.path, "remote")).splitlines()
+        if "origin" in existing:
+            raise HTTPException(409, "origin이 이미 있습니다. 기존 원격은 변경하지 않았습니다.")
+        await git.git(workspace.path, "remote", "add", "origin", url)
+    return {"url": url}
 
 
 @router.get(BASE)

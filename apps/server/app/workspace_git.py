@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import os
+import re
 from pathlib import Path
 
 from fastapi import HTTPException
@@ -10,6 +11,14 @@ from packages.orchestrator import branches, worktrees
 from packages.orchestrator.workspaces import create_workspace, list_branches
 
 PATCH_LIMIT = 512 * 1024
+
+
+def github_url(value: str) -> str:
+    value = value.strip()
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([A-Za-z0-9_-][A-Za-z0-9_.-]*)/([A-Za-z0-9_-][A-Za-z0-9_.-]*?)(?:\.git)?/?", value)
+    if not match or match.group(2) in (".", ".."):
+        raise HTTPException(422, "GitHub 저장소 HTTPS 또는 SSH 주소를 입력하세요 (토큰 제외).")
+    return value
 
 
 async def git(path: str, *args: str, allowed=(0,), limit=PATCH_LIMIT) -> str:
@@ -175,6 +184,14 @@ async def git_action(workspace, action: str, path: str, message: str) -> dict:
                 raise HTTPException(422, "커밋 메시지를 입력하세요.")
             await git(root, *worktrees.IDENTITY, "commit", "-m", message.strip())
             return {"commit": (await git(root, "rev-parse", "HEAD")).strip(), "message": message.strip()}
+        if action == "fetch":
+            await git(root, "fetch", "--no-tags", "origin")
+            return {"status": "원격 정보를 가져왔습니다."}
+        if action == "pull":
+            if (await changes(workspace, "working"))["files"]:
+                raise HTTPException(409, "변경 사항을 먼저 커밋하거나 정리하세요. Pull은 깨끗한 작업 트리에서만 가능합니다.")
+            await git(root, "pull", "--ff-only")
+            return {"status": "Pull 완료", "commit": (await git(root, "rev-parse", "HEAD")).strip()}
         branch = await worktrees.current_branch(root)
         if not branch:
             raise HTTPException(422, "현재 체크아웃에 푸시할 브랜치가 없습니다.")

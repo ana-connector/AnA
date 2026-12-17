@@ -407,13 +407,16 @@ export async function saveWorkspaceFile(
   );
 }
 
-export async function createWorkspace(name: string, path?: string) {
+export async function createWorkspace(name: string, path?: string, cloneUrl?: string) {
   const response = await fetch(`${apiBase()}/workspaces`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name, path: path?.trim() || null }),
+    body: JSON.stringify({ name, path: path?.trim() || null, clone_url: cloneUrl?.trim() || null }),
   });
-  if (!response.ok) throw new Error(`workspace create failed: ${response.status}`);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.detail || `워크스페이스 생성 실패: ${response.status}`);
+  }
   return (await response.json()) as { id: string; name: string; path: string };
 }
 

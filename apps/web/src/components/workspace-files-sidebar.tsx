@@ -4,16 +4,41 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { ChevronDownIcon, ChevronRightIcon, FolderIcon, GitBranchIcon, GitCommitHorizontalIcon, RefreshCwIcon } from "lucide-react";
 import { GitGraph } from "@/components/git-graph";
 import { WorkspaceAction } from "@/components/workbench-controls";
+import { Button } from "@/components/ui/button";
+import { devWrite } from "@/lib/development";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useTabs } from "@/components/tabs";
 import { FileTypeIcon, FolderTypeIcon } from "@/components/file-type-icon";
 import { fetchWorkspaceFiles, fetchWorkspaceGitHistory, type GitCommit, type WorkspaceFileEntry, type WorkspaceFileListing } from "@/lib/api";
 import { fileHref } from "@/lib/workspace-routes";
 import { cn } from "@/lib/utils";
-import { listenForWorkspaceChanges } from "@/lib/workspace-changes";
+import { listenForWorkspaceChanges, publishWorkspaceChange } from "@/lib/workspace-changes";
 import { SlidingTabsIndicator, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export type ExplorerView = "files" | "git";
+
+function RemoteActions({ workspaceId }: { workspaceId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState(false);
+  async function run(action: "push" | "pull" | "fetch") {
+    setBusy(true); setMessage(""); setError(false);
+    try {
+      await devWrite(workspaceId, "/git", { action });
+      setMessage(`${action === "fetch" ? "원격 정보 갱신" : action === "pull" ? "Pull" : "Push"} 완료`);
+      publishWorkspaceChange({ files: "all" });
+    } catch (cause) { setError(true); setMessage(String(cause)); }
+    finally { setBusy(false); }
+  }
+  return <div className="space-y-2 border-b px-3 py-2">
+    <div className="flex flex-wrap gap-1">
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("fetch")}>Fetch</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("pull")}>Pull</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("push")}>Push</Button>
+    </div>
+    {message && <p role={error ? "alert" : "status"} className={cn("break-words text-xs", error && "text-destructive")}>{message}</p>}
+  </div>;
+}
 
 const dockQuery = "(min-width: 1280px)";
 function subscribeToDock(change: () => void) {
@@ -207,6 +232,7 @@ function Explorer({ workspaceId, view, onViewChange, onOpenFile, expanded, toggl
           onOpenFile={onOpenFile} expanded={expanded} toggleFolder={toggleFolder} /></div>}
     </TabsContent>
     <TabsContent value="git" className="flex min-h-0 flex-col data-[hidden]:hidden">
+      {view === "git" && listing?.git && <RemoteActions key={workspaceId} workspaceId={workspaceId} />}
       {view === "git" && (listing || !error) &&
         <GitHistory workspaceId={workspaceId} revision={revision} git={listing?.git} />}
     </TabsContent>

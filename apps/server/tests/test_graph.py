@@ -533,7 +533,7 @@ async def test_conversation_context_keeps_more_than_four_turns_and_restarts_afte
     for index in range(7):
         await store_turn(
             db_pool, embedding, thread_id=thread, session_id=None,
-            prompt=f"Long detail {index}", response="좋은 정보 " * 480, cost_usd=None,
+            prompt=f"Long detail {index}", response="좋은 정보 " * 4800, cost_usd=None,
         )
     frames = [
         frame async for frame in graph.astream(

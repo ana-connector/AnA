@@ -6,9 +6,9 @@ from dataclasses import dataclass, field
 # This budgets ANA's conversation text, independently of model-specific system
 # prompts and tool output. A byte-based estimate works across CLI tokenizers
 # and bounds the history passed as a single CLI argument.
-CONTEXT_LIMIT = 12_000
-_RECENT_TARGET = 7_000
-_SUMMARY_TARGET = 2_500
+CONTEXT_LIMIT = 128_000
+_RECENT_TARGET = 104_000
+_SUMMARY_TARGET = 20_000
 _ELLIPSIS = "\n...\n"
 
 
@@ -41,8 +41,8 @@ class ConversationContext:
         if tokens > _RECENT_TARGET:
             self.shortened_through = turn_id
             text = (
-                f"User: {_excerpt(prompt, 2_000)}\n"
-                f"{agent}: {_excerpt(response, 4_500)}\n\n"
+                f"User: {_excerpt(prompt, 8_000)}\n"
+                f"{agent}: {_excerpt(response, 96_000)}\n\n"
             )
             tokens = estimate_tokens(text)
         self.recent.append((turn_id, text, tokens))
@@ -108,11 +108,11 @@ async def load_conversation_context(pool, thread_id: str) -> ConversationContext
             await cursor.execute(
                 """
                 SELECT id, agent,
-                       CASE WHEN length(prompt) > 21000
-                            THEN left(prompt, 10500) || E'\\n...\\n' || right(prompt, 10500)
+                       CASE WHEN length(prompt) > 24000
+                            THEN left(prompt, 12000) || E'\\n...\\n' || right(prompt, 12000)
                             ELSE prompt END,
-                       CASE WHEN length(response) > 21000
-                            THEN left(response, 10500) || E'\\n...\\n' || right(response, 10500)
+                       CASE WHEN length(response) > 288000
+                            THEN left(response, 144000) || E'\\n...\\n' || right(response, 144000)
                             ELSE response END
                 FROM turns WHERE thread_id = %s AND id > %s
                 ORDER BY id

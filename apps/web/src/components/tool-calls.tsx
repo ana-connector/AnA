@@ -131,12 +131,12 @@ export function ToolCalls({
 
   return (
     <>
-      <div className="flex min-w-0 flex-col rounded-lg border bg-card" data-tool-active={active}>
+      <div className="flex min-w-0 flex-col" data-tool-active={active}>
         <button
           type="button"
           onClick={toggle}
           aria-expanded={open}
-          className="workspace-action workbench-touch flex min-w-0 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-muted/35 px-3 py-2 text-left text-[13px] text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+          className="workspace-action workbench-touch flex min-w-0 cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 rounded-lg py-2 text-left text-base text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronDownIcon
             className={cn("size-4 shrink-0 motion-safe:transition-transform", !open && "-rotate-90")}
@@ -147,7 +147,7 @@ export function ToolCalls({
           {pending > 0 && <span className="shrink-0">승인 대기 {pending}</span>}
           {/* Closed, the card still says what the last thing it ran was: a bare
               count tells you nothing about whether to open it. */}
-          {!open && !active && <span className="min-w-0 flex-1 basis-28 truncate font-mono text-xs" title={lastLabel}>{lastLabel}</span>}
+          {!open && !active && <span className="min-w-0 flex-1 basis-28 truncate text-sm" title={lastLabel}>{lastLabel}</span>}
         </button>
 
         {open && reasoning && <Reasoning text={reasoning} />}
@@ -156,7 +156,7 @@ export function ToolCalls({
         )}
 
         {open && (
-          <div className="workbench-expand flex max-h-72 min-w-0 flex-col gap-0.5 overflow-y-auto border-t p-1.5">
+          <div className="workbench-expand flex max-h-72 min-w-0 flex-col gap-0.5 overflow-y-auto py-1.5">
             {rows.map((tool, index) => {
               const isDeny = tool.verdict === "deny";
               const summary = toolSummary(tool.tool_name, tool.input);
@@ -168,9 +168,10 @@ export function ToolCalls({
                   type="button"
                   onClick={() => show(tool)}
                   className={cn(
-                    "workspace-action workbench-touch flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-2 text-left text-[13px] text-muted-foreground hover:bg-accent",
+                    "workspace-action workbench-touch tool-call-chip flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-2 text-left text-base text-muted-foreground hover:bg-accent",
                     "focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
                   )}
+                  data-verdict={tool.verdict}
                 >
                   <Icon
                     className={cn(

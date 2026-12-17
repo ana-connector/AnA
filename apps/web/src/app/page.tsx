@@ -31,6 +31,7 @@ export default function StartPage() {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
+  const [cloneUrl, setCloneUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
   const open = useCallback((workspace: Pick<WorkspaceSummary, "id" | "name" | "path" | "icon">) => {
     window.localStorage.setItem("ana_thread_id", workspace.id);
@@ -49,7 +50,7 @@ export default function StartPage() {
     try {
       // Straight into the new conversation: creating a workspace is something
       // you do because you are about to work in it.
-      const created = await createWorkspace(name, path);
+      const created = await createWorkspace(name, path, cloneUrl);
       publishWorkspaceChange({ list: true });
       open({ ...created, icon: "" });
     } catch (e) {
@@ -172,6 +173,11 @@ export default function StartPage() {
                 />
               </Field>
               <Field>
+                <FieldLabel htmlFor="start-clone">GitHub 저장소 주소 (선택)</FieldLabel>
+                <Input id="start-clone" value={cloneUrl} onChange={(event) => setCloneUrl(event.target.value)} placeholder="https://github.com/owner/repo.git" />
+                <FieldDescription>입력하면 새 폴더에 클론합니다. 비공개 저장소는 서버의 Git 인증 설정이 필요합니다. 주소에 토큰을 넣지 마세요.</FieldDescription>
+              </Field>
+              <Field>
                 <FieldLabel htmlFor="start-path">폴더 (선택)</FieldLabel>
                 <Input
                   id="start-path"
@@ -180,7 +186,7 @@ export default function StartPage() {
                   placeholder="/home/hello/projects/foo"
                 />
                 <FieldDescription>
-                  비우면 워크스페이스 루트 아래에 새로 만든다. 기존 폴더를 적으면 그대로 쓴다.
+                  {cloneUrl ? "클론할 새 폴더의 절대 경로입니다. 비우면 기본 루트에 만듭니다. 기존 폴더는 사용할 수 없습니다." : "비우면 워크스페이스 루트 아래에 새로 만든다. 기존 폴더를 적으면 그대로 쓴다."}
                 </FieldDescription>
               </Field>
               {error && <FieldDescription role="alert" className="text-destructive">{error}</FieldDescription>}

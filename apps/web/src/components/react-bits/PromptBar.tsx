@@ -865,7 +865,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
           {onDictate ? (
             <button
               type="button"
-              className="prompt-bar__tool"
+              className="prompt-bar__tool prompt-bar__voice-pill"
               aria-label={listening ? '음성 입력 중단' : '음성 입력'}
               aria-pressed={listening}
               data-on={listening ? '' : undefined}
@@ -873,11 +873,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
               onClick={toggleListen}
             >
               {listening ? (
-                <span className="prompt-bar__eq" aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </span>
+                <><span className="prompt-bar__eq" aria-hidden="true"><i /><i /><i /><i /><i /></span><span>듣는 중</span></>
               ) : (
                 <HugeiconsIcon icon={Mic01Icon} size={19} strokeWidth={2} />
               )}

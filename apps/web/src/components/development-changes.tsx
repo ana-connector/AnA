@@ -56,10 +56,19 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
   const [error, setError] = useState("");
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
+  const [remote, setRemote] = useState<{ url: string; upstream: string; ahead: number | null; behind: number | null } | null>(null);
+  const [remoteUrl, setRemoteUrl] = useState("");
   const displayedFiles = staged && mode === "working"
     ? files.filter((file) => file.index !== " " && file.index !== "?")
     : files;
   const path = displayedFiles.some((item) => item.path === selected) ? selected : displayedFiles[0]?.path ?? "";
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void dev<{ url: string; upstream: string; ahead: number | null; behind: number | null }>(workspaceId, "/remote", { signal: controller.signal })
+      .then(setRemote).catch((cause: Error) => { if (!controller.signal.aborted) setError(cause.message); });
+    return () => controller.abort();
+  }, [workspaceId, revision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -133,6 +142,26 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
   };
 
   return <div className="workbench-review flex min-w-0 flex-col gap-4">
+    <section className="flex flex-col gap-2 rounded-lg border bg-card p-3" aria-label="GitHub 원격 저장소">
+      <h2 className="text-sm font-semibold">GitHub 원격 저장소</h2>
+      {remote?.url ? <>
+        <p className="break-all text-xs text-muted-foreground">{remote.url}</p>
+        <p className="text-xs text-muted-foreground">{remote.upstream ? `${remote.upstream} · 로컬 ${remote.ahead}개 앞섬 · 원격 ${remote.behind}개 앞섬` : "추적 브랜치가 없습니다. 첫 Push 후 비교할 수 있습니다."}</p>
+      </> : remote && <form className="flex flex-wrap gap-2" onSubmit={(event) => {
+        event.preventDefault();
+        setBusy(true); setError("");
+        void devWrite(workspaceId, "/remote", { url: remoteUrl }).then(() => { setRemoteUrl(""); setRevision((n) => n + 1); }).catch((cause) => setError(String(cause))).finally(() => setBusy(false));
+      }}>
+        <label className="min-w-40 flex-1 text-sm">저장소 주소<Input value={remoteUrl} onChange={(event) => setRemoteUrl(event.target.value)} placeholder="https://github.com/owner/repo.git" /></label>
+        <Button type="submit" variant="outline" size="sm" disabled={busy || !remoteUrl.trim()}>원격 추가</Button>
+      </form>}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" disabled={busy || !remote?.url} onClick={() => void act("fetch")}>원격 정보 갱신</Button>
+        <Button size="sm" variant="outline" disabled={busy || !remote?.url} onClick={() => void act("pull")}>Pull</Button>
+        <Button size="sm" variant="outline" disabled={busy || !remote?.url} onClick={() => void act("push")}>Push</Button>
+      </div>
+      <p className="text-xs text-muted-foreground">비교는 마지막으로 가져온 원격 기준입니다. Pull은 미커밋 변경 없이 fast-forward만 허용합니다.</p>
+    </section>
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
       <SelectionRail label="비교 범위" selected={mode === "base" ? "base" : staged ? "staged" : "working"}>
         {([["working", "미커밋 변경"], ["staged", "스테이징 diff"], ["base", "기준 브랜치 대비"]] as const).map(([key, label]) => (

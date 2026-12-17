@@ -23,8 +23,9 @@ const COMMANDS = [{
 }];
 
 type Recognition = {
-  processLocally: boolean;
   lang: string;
+  continuous: boolean;
+  interimResults: boolean;
   onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
   onerror: (() => void) | null;
   onend: (() => void) | null;
@@ -35,7 +36,7 @@ type Recognition = {
 function getRecognition() {
   const browser = window as Window & { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
   const recognition = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
-  return recognition && "processLocally" in recognition.prototype ? recognition : null;
+  return recognition ?? null;
 }
 
 const noSubscription = () => () => {};
@@ -169,8 +170,9 @@ export function Composer({
     const instance = new RecognitionClass();
     recognition.current = instance;
     setVoiceError(false);
-    instance.processLocally = true;
     instance.lang = "ko-KR";
+    instance.continuous = false;
+    instance.interimResults = false;
     instance.onresult = (event) => resolve(event.results[0]?.[0]?.transcript);
     instance.onerror = () => { setVoiceError(true); resolve(undefined); };
     instance.onend = () => {
@@ -251,7 +253,7 @@ export function Composer({
       <p role="status" className="mt-1 min-h-4 px-2 text-xs text-muted-foreground">
         {!connected ? "연결 중 · 초안 저장됨" : sendState === "sending" ? "보내는 중…" :
           sendState === "failed" ? "전송 실패 · 다시 보내기" :
-          voiceError ? "기기 내 한국어 음성 인식을 사용할 수 없습니다." :
+          voiceError ? "음성 인식을 시작하지 못했습니다. 마이크 권한과 브라우저 설정을 확인하세요." :
           streaming ? "현재 작업이 끝나면 이어서 보냅니다" : routing && !configured.length ?
             <Link href="/settings" className="underline underline-offset-2">단계별 CLI 설정</Link>
             : context?.compacted ? "오래된 대화는 압축해서 이어갑니다." : ""}
