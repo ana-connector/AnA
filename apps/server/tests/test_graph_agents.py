@@ -186,3 +186,17 @@ async def test_unknown_agent_falls_back_to_default(db_pool):
 
     assert adapters["codex"].calls, "unknown agent must use the default ladder rung"
     assert values["last_agent"] == "codex"
+
+
+async def test_returning_agent_receives_only_missing_turns(db_pool):
+    graph = build_graph(InMemorySaver())
+    adapters = {name: RecordingAdapter(name) for name in ("claude", "codex")}
+    config = _config(db_pool, EmbeddingModel(), adapters, "delta-switch")
+    values = await _run(graph, config, "original design", "claude")
+    values = await _run(graph, config, "new requirement", "codex", values)
+    values = await _run(graph, config, "implement", "claude", values)
+    prompt, session = adapters["claude"].calls[-1]
+    assert session == "claude-sid"
+    assert "new requirement" in prompt
+    assert "original design" not in prompt
+    assert values["session_cursors"]["claude"] > values["session_cursors"]["codex"]

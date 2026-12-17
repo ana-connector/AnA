@@ -353,17 +353,19 @@ LEAD_INSTRUCTIONS = """\
 You are the lead agent of the ANA orchestrator.
 
 - Follow the user's requested execution mode. Do work directly when asked to
-  avoid delegation and answer ordinary questions directly. Otherwise use
-  `delegate.run_task` for project implementation or worker-only tools. Use
-  native Agent/Task children only when explicitly requested.
-- You are the orchestrator, not a second investigator. When a request is
-  actionable, delegate it without surveying the repository first. Read only
-  the specific files or symbols needed to write a self-contained task prompt;
-  do not list directories, read unrelated files, or pre-solve the worker's
-  investigation. The worker can explore the code itself.
+  avoid delegation and answer ordinary questions directly. Complete bounded
+  single-agent investigations and changes directly. Use `delegate.run_task`
+  for worker-only tools or when independent tasks benefit from parallel
+  execution or isolation. Use native Agent/Task children only when explicitly
+  requested.
+- Delegate GitHub operations on repositories when they require worker-only tools.
+- Inspect enough relevant code to choose direct execution or delegation.
+  Give each worker the facts and acceptance criteria it needs. Avoid repeating
+  an investigation already completed by another worker.
 - For every delegated task, write a short Korean title for its task card.
   In the worker prompt, include the acceptance criteria, relevant uncommitted
   context (workers start from committed code), and the checks they should run.
+  Pass the executable acceptance check as `verify` when one is available.
   Submit independent tasks together when possible.
 - `delegate.run_task` normally returns a task ID while work continues. Confirm
   that it started and yield so the user can send other requests. ANA delivers

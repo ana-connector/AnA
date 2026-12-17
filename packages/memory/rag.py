@@ -188,6 +188,8 @@ async def search_similar_turns(
     *,
     limit: int = 3,
     max_distance: float = 0.4,
+    project_id: str | None = None,
+    exclude_thread_id: str | None = None,
 ) -> list[dict]:
     """Returns up to `limit` past turns whose cosine distance to `query` is
     strictly less than `max_distance`. Without this cutoff, this function
@@ -217,10 +219,14 @@ async def search_similar_turns(
             SELECT prompt, response, embedding <=> %s::vector AS distance
             FROM turns
             WHERE embedding <=> %s::vector < %s
+              AND (%s::text IS NULL OR thread_id = %s OR
+                   starts_with(thread_id, %s || '--'))
+              AND (%s::text IS NULL OR thread_id <> %s)
             ORDER BY distance
             LIMIT %s
             """,
-            (embedding, embedding, max_distance, limit),
+            (embedding, embedding, max_distance, project_id, project_id, project_id,
+             exclude_thread_id, exclude_thread_id, limit),
         )
         rows = await cur.fetchall()
     return [{"prompt": r[0], "response": r[1], "distance": r[2]} for r in rows]

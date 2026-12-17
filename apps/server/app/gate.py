@@ -145,6 +145,7 @@ class SubagentEvent(BaseModel):
 
 
 class DelegateRequest(BaseModel):
+    verify: str = ""
     title: str = ""
     prompt: str = ""
     task_id: str = ""
@@ -169,6 +170,11 @@ async def gate_delegate(
     if not body.task_id and (not body.title.strip() or not body.prompt.strip()):
         raise HTTPException(status_code=422, detail="title and prompt are required")
     tier = body.tier.strip()[:64]
+    if body.verify.strip():
+        return await session.delegate_worker(
+            body.title.strip()[:120], body.prompt.strip(), body.task_id.strip(),
+            body.name.strip(), body.branch.strip(), tier, verify=body.verify.strip(),
+        )
     if tier and not body.task_id.strip():
         return await session.delegate_worker(
             body.title.strip()[:120], body.prompt.strip(), "", body.name.strip(), body.branch.strip(), tier,
@@ -552,7 +558,13 @@ async def gate_merge_branch(
     options = body or BranchMergeRequest()
     runner = request.app.state.runners.get(branch.id)
     marker = Path(branch.path) / ".ana" / "delegation-running.json"
-    if marker.is_file() or (runner is not None and runner.busy):
+    completed = False
+    if marker.is_file():
+        try:
+            completed = "result" in json.loads(marker.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            pass
+    if (marker.is_file() and not completed) or (runner is not None and runner.busy):
         raise HTTPException(status_code=409, detail="브랜치 작업이 아직 진행 중입니다.")
     if options.retire:
         outcome = await finish_delegated_branch(

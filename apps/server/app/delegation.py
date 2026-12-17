@@ -1,12 +1,15 @@
 """Run lead-requested tasks through the shared routing table."""
 import asyncio
 import contextlib
+import json
 import os
 import uuid
+from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
 from apps.server.app.graph import _run_worker, attribute
 from packages.governance.secrets import mask as mask_secrets
+from packages.governance.atomic import write_text
 from packages.governance.subagent_scope import Scope
 from packages.observability.metrics import record_failover
 from packages.orchestrator.activity import (
@@ -17,7 +20,8 @@ from packages.orchestrator.activity import (
     supervise,
     wall_timeout_seconds,
 )
-from packages.orchestrator import branches
+from packages.orchestrator import branches, verification
+from packages.orchestrator.planner import max_concurrency
 from packages.orchestrator import context as shared_context
 from packages.orchestrator import timeline as timeline_blocks
 from packages.orchestrator import worktrees
@@ -48,25 +52,29 @@ class DelegationManager:
     def __init__(self, active: set[asyncio.Task], wait_seconds: float | None = None):
         self.active = active
         self.wait_seconds = default_wait_seconds() if wait_seconds is None else wait_seconds
+        self.semaphore = asyncio.Semaphore(max_concurrency())
         self.by_id: dict[str, asyncio.Task] = {}
-        self.by_request: dict[tuple[int, str, str, str, str, str], str] = {}
+        self.by_request: dict[tuple[int, str, str, str, str, str, str], str] = {}
         self.on_complete: Optional[Callable[[str, dict], Awaitable[None]]] = None
 
     async def request(
         self, generation: int, title: str, prompt: str,
         spawn: Callable[[], Awaitable[dict]], task_id: str = "",
-        name: str = "", branch_name: str = "", tier: str = "",
+        name: str = "", branch_name: str = "", tier: str = "", verify: str = "",
     ) -> dict:
         if task_id:
             task = self.by_id.get(task_id)
             if task is None:
                 return {"status": "error", "error": "알 수 없는 하위 작업 ID입니다."}
         else:
-            key = (generation, title, prompt, name, branch_name, tier)
+            key = (generation, title, prompt, name, branch_name, tier, verify)
             task_id = self.by_request.get(key) or uuid.uuid4().hex
             task = self.by_id.get(task_id)
             if task is None:
-                task = asyncio.create_task(spawn(), name=f"delegate:{task_id}")
+                async def run_limited():
+                    async with self.semaphore:
+                        return await spawn()
+                task = asyncio.create_task(run_limited(), name=f"delegate:{task_id}")
                 self.by_request[key] = task_id
                 self.by_id[task_id] = task
                 self.active.add(task)
@@ -122,9 +130,30 @@ async def run_routed_task(
     parent_agent: str = "",
     parent_model: Optional[str] = None,
     parent_effort: Optional[str] = None,
+    verify: str = "",
 ) -> dict:
     agent_id = f"routed:{uuid.uuid4().hex[:12]}"
     original_prompt = prompt
+
+    async def run_checked(routes, task, instruction, cwd, **kwargs):
+        result = None
+        for attempt in range(verification.max_retries() + 1):
+            result = await _run_ladder(routes, task, instruction, cwd, **kwargs)
+            if result["status"] != "done" or not verify:
+                return result
+            check = await verification.verify(verify, cwd)
+            evidence = {key: mask_secrets(value, secrets or []) if isinstance(value, str) else value
+                        for key, value in check.as_dict().items()}
+            task["verification"] = result["verification"] = evidence
+            if check.ran and check.passed:
+                return result
+            if not check.failed or not check.retryable or attempt >= verification.max_retries():
+                result.update(status="error", error=evidence["reason"] or evidence["output"] or "검증 실패")
+                task.update(status="error", error=result["error"])
+                return result
+            instruction = verification.retry_prompt(prompt, check)
+        return result
+
     # A delegated worker has no plan, so it has no plan-level context — but the
     # workspace's own notes are about the repository, not about one turn, and
     # they are exactly what stops this worker re-reading what an earlier one
@@ -173,11 +202,15 @@ async def run_routed_task(
             await announce()
             return {"status": "error", "error": f"작업 브랜치를 만들지 못했습니다: {error}"}
         task.update(branch=branch.branch, workspace_id=branch.id, workspace_path=branch.path)
+        write_text(Path(branch.path) / ".ana" / "delegation-running.json", json.dumps({
+            "origin": thread_id, "title": title,
+            "prompt": mask_secrets(original_prompt, secrets or []), "verify": verify,
+        }, ensure_ascii=False))
         if branch_send is not None:
             await branch_send(branch.id, {"type": "prompt", "text": mask_secrets(original_prompt, secrets or []), "agent": selected.agent})
         await announce()
         try:
-            result = await _run_ladder(
+            result = await run_checked(
                 routes, task, prompt, branch.path,
                 worker_factory=worker_factory, usage_tracker=usage_tracker,
                 announce=announce, secrets=secrets, activity=activity,
@@ -213,6 +246,7 @@ async def run_routed_task(
                 result["status"] = "error"
                 result["error"] = f"작업 브랜치 준비 실패: {prepared.get('detail') or prepared['status']}"
                 task.update(status="error", error=result["error"])
+        result["commit"] = prepared.get("commit")
         notice = branches.task_branch_notice(branch.branch, branch.id, prepared)
         result["output"] = f"{result.get('output') or ''}\n\n{notice}".strip()
         if task.get("history_error"):
@@ -233,7 +267,7 @@ async def run_routed_task(
         else None
     )
     cwd = tree.path if tree is not None else workspace_dir
-    result = await _run_ladder(
+    result = await run_checked(
         routes, task, prompt, cwd,
         worker_factory=worker_factory, usage_tracker=usage_tracker,
         announce=announce, secrets=secrets, activity=activity,

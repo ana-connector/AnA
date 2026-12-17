@@ -13,7 +13,7 @@ from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from packages.memory.conversation import CONTEXT_LIMIT, load_conversation_context
+from packages.memory.conversation import ConversationContext, CONTEXT_LIMIT, load_conversation_context
 from packages.memory.rag import search_similar_turns, store_turn
 from packages.orchestrator.breaker import (
     BreakerConfig,
@@ -80,7 +80,7 @@ logger = logging.getLogger("ana.graph")
 
 # Resumed CLI sessions can retain an older system prompt even after the server
 # image changes. Bump this when lead permissions or instructions change.
-CLI_INSTRUCTIONS_VERSION = 6
+CLI_INSTRUCTIONS_VERSION = 7
 
 
 @contextlib.contextmanager
@@ -112,6 +112,7 @@ class GraphState(TypedDict):
     # backward compatibility with callers/tests that read it.
     session_ids: dict[str, Optional[str]]
     instruction_version: int
+    session_cursors: dict[str, int]
     context_through: int
     context_shortened_through: int
     # Which agent ran the previous turn in this thread; a mismatch with
@@ -709,6 +710,7 @@ class _TurnOutcome:
     usage_limited: bool = False
     used_tools: bool = False
     caught_exc: Optional[BaseException] = None
+    turn_id = None
 
     @property
     def failed(self) -> bool:
@@ -1039,7 +1041,17 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
         writer({"type": "context", "context": conversation.meter(request=state["prompt"])})
 
         augmented_prompt = state["prompt"]
-        if not conversation.recent and not conversation.summary:
+        if workspace is not None:
+            matches = await search_similar_turns(
+                pool, embedding_model, state["prompt"], limit=3,
+                project_id=workspace.parent_id or workspace.id,
+                exclude_thread_id=thread_id,
+            )
+            augmented_prompt = _build_augmented_prompt(state["prompt"], matches)
+            augmented_prompt = shared_context.attach(
+                augmented_prompt, shared_context.recall(workspace.path)
+            )
+        elif not conversation.recent and not conversation.summary:
             matches = await search_similar_turns(
                 pool, embedding_model, state["prompt"], limit=3
             )
@@ -1150,6 +1162,10 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             cards = configurable.get("native_agents")
 
             async def run_worker(task, upstream=()):
+                failed_dependencies = [need for need in task.needs
+                                       if need in finished and finished[need].status != "done"]
+                if failed_dependencies:
+                    raise RuntimeError("선행 작업 실패: " + ", ".join(failed_dependencies))
                 # Resolve the route against the actual lead that produced this
                 # round: a worker uses the same agent, model and tier unless its
                 # task names another tier. Each worker still gets an isolated
@@ -1171,11 +1187,6 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                     raise RuntimeError(f"「{worker_tier or '기본 자동'}」에서 사용할 수 있는 하위 에이전트가 없습니다.")
                 worker_route = worker_routes[0]
                 create_branch = configurable.get("create_task_branch")
-                if create_branch and (upstream or task.needs):
-                    raise RuntimeError(
-                        "선행 작업은 별도 브랜치에 보존되어 자동 반영되지 않습니다. "
-                        "필요한 변경을 먼저 병합한 뒤 이 작업을 다시 요청하세요."
-                    )
                 branch = await create_branch(task.title) if create_branch else None
                 tree = (
                     await worktrees.create(workspace_dir, task.id, thread_id=thread_id)
@@ -1200,6 +1211,24 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                     context_block,
                 )
 
+                dependencies = {r.task.id: r.as_dict() for r in upstream}
+                dependencies.update({need: finished[need].as_dict()
+                                     for need in task.needs if need in finished})
+                for dependency in dependencies.values():
+                    branch_ref = dependency.get("commit") or dependency.get("branch")
+                    if branch_ref and cwd:
+                        code, output = await worktrees.git(
+                            *worktrees.IDENTITY, "merge", "--no-edit", branch_ref, cwd=cwd,
+                        )
+                        if code:
+                            await worktrees.git("merge", "--abort", cwd=cwd)
+                            release = configurable.get("release_task_branch")
+                            if branch is not None and release is not None:
+                                release(branch.path)
+                            raise RuntimeError(
+                                f"선행 작업 병합 실패: {branch_ref}. "
+                                f"보존된 작업 위치: {cwd}. {output[-2000:]}"
+                            )
                 prompt = base_prompt
                 run = None
                 checked = None
@@ -1273,6 +1302,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                     notice = branches.task_branch_notice(branch_name, workspace_id, prepared)
                     run.output = f"{run.output or ''}\n\n{notice}".strip()
                     run.extras["branch"] = branch_name
+                    run.extras["commit"] = prepared.get("commit")
                     if workspace_id:
                         run.extras["workspace_id"] = workspace_id
                 if checked is not None and run is not None:
@@ -1409,8 +1439,9 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 "The gate also applies its normal rules. Answer the user in Korean."
             )
 
+    session_cursors = dict(state.get("session_cursors") or {})
     if (
-        refresh_cli_sessions or compacted_now or (last_agent and last_agent != agent)
+        refresh_cli_sessions or compacted_now
         or (agent == "tapie" and migrated_tapie_session)
     ):
         session_id = None
@@ -1464,6 +1495,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     for_error_text = ""
     tier_exhausted = False
     caught_exc: Optional[BaseException] = None
+    turn_id = None
     used_rung = chain[start_index]
     failed_over = planning_failed_over or start_index > 0
     in_flight: Optional[_TurnOutcome] = None
@@ -1485,6 +1517,17 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             used_rung = rung
             attempt_session_id = session_id if rung.agent == agent else None
             attempt_prompt = augmented_prompt if attempt_session_id else conversation.attach(augmented_prompt)
+            if attempt_session_id and last_agent != rung.agent:
+                cursor = session_cursors.get(rung.agent)
+                if cursor is None or cursor < conversation.through:
+                    attempt_session_id = None
+                    attempt_prompt = conversation.attach(augmented_prompt)
+                else:
+                    delta = ConversationContext()
+                    for turn_id, text, tokens in conversation.recent:
+                        if turn_id > cursor:
+                            delta.recent.append((turn_id, text, tokens))
+                    attempt_prompt = delta.attach(augmented_prompt)
 
             # Each rung brings its own model: the one picked for the rung that
             # just failed is meaningless to another CLI ("fable" is not a Codex
@@ -1802,12 +1845,15 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     total_tokens += turn_tokens + subagent_tokens
 
     session_ids[used_rung.agent] = session_id
+    if turn_id is not None:
+        session_cursors[used_rung.agent] = turn_id
     if in_flight is not None and not in_flight.failed and in_flight.result_payload is not None:
         writer(in_flight.result_payload)
 
     return {
         "session_id": session_id,
         "session_ids": session_ids,
+        "session_cursors": session_cursors,
         "instruction_version": CLI_INSTRUCTIONS_VERSION,
         "context_through": context_through,
         "context_shortened_through": context_shortened_through,

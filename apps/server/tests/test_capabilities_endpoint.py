@@ -28,7 +28,7 @@ def test_mcp_servers_reports_active_and_why_not(client):
         entry["name"] for entry in body["inactive"]
     }
     assert names == {
-        "git", "postgres", "github", "ask", "schedule", "delegate", "branch", "figma",
+        "git", "postgres", "github", "ask", "schedule", "delegate", "branch", "figma", "playwright",
     }
     # Branch management belongs to the lead: a worker runs inside one task of
     # one turn, and two workers of a fan-out creating branches is how a
@@ -49,7 +49,7 @@ def test_the_lead_has_routed_delegation_but_github_stays_worker_only(client):
     body = client.get("/mcp/servers?role=lead").json()
 
     assert set(entry["name"] for entry in body["active"]) == {
-        "git", "postgres", "ask", "schedule", "delegate", "branch",
+        "git", "postgres", "ask", "schedule", "delegate", "branch", "playwright",
     }
     assert "github" in {entry["name"] for entry in body["inactive"]}
     # Figma is a lead server too, but no token is registered in the test

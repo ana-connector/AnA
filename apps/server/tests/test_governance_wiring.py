@@ -296,7 +296,10 @@ def test_websocket_ignores_an_approval_for_an_unknown_request(client):
         ws.send_json({"type": "approval", "request_id": "no-such-request", "decision": "allow"})
         ws.send_json({"type": "cancel"})
 
-        assert ws.receive_json()["type"] == "cancelled"
+        frame = ws.receive_json()
+        while frame["type"] in {"queue", "prompt", "context", "status"}:
+            frame = ws.receive_json()
+        assert frame["type"] == "cancelled"
 
 
 def test_codex_opens_sandbox_network_when_the_gate_screens_calls(tmp_path):

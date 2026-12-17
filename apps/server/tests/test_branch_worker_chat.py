@@ -156,3 +156,27 @@ async def test_restart_reports_interrupted_task_branch_once(tmp_path, monkeypatc
     assert "ana/branch/other" in submitted[0][0]
     assert submitted[0][1:] == ("auto", False, True)
     assert all(not marker.exists() for marker in markers)
+
+
+async def test_restart_skips_completion_already_recorded_in_history(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import AsyncMock, MagicMock
+    from packages.orchestrator import workspaces
+
+    marker = tmp_path / ".ana" / "delegation-running.json"
+    marker.parent.mkdir()
+    marker.write_text(json.dumps({"result": {"status": "done"}, "report_id": "reported"}))
+    branch = SimpleNamespace(id="project--task", name="task", branch="task", path=str(tmp_path))
+    monkeypatch.setattr(workspaces, "list_branches", AsyncMock(return_value=[branch]))
+    connection = AsyncMock()
+    cursor = AsyncMock()
+    cursor.fetchone.return_value = (1,)
+    connection.execute.return_value = cursor
+    pool = MagicMock()
+    pool.connection.return_value.__aenter__ = AsyncMock(return_value=connection)
+    pool.connection.return_value.__aexit__ = AsyncMock(return_value=False)
+    runner = SimpleNamespace(submit=AsyncMock())
+    await websocket.recover_interrupted_delegations(pool, runner, "project")
+    runner.submit.assert_not_called()
+    assert not marker.exists()
+    assert connection.execute.call_args.args[1] == ("project", "reported")

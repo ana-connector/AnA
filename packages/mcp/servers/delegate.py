@@ -22,6 +22,7 @@ TOOL = {
             "prompt": {"type": "string", "description": "Self-contained worker instruction"},
             "name": {"type": "string", "description": "Optional human-readable name for the persistent task branch; defaults to title"},
             "branch": {"type": "string", "description": "Optional exact Git branch name; Git validates it and an existing name is rejected"},
+            "verify": {"type": "string", "description": "Executable acceptance check, run by ANA before completion"},
             "tier": {"type": "string", "description": "Optional exact configured routing tier name for this task"},
             "task_id": {"type": "string", "description": "ID returned while running; resumes waiting for that same task"},
         },
@@ -60,7 +61,9 @@ def _call(arguments: dict) -> dict:
         (os.environ.get("ANA_GATE_URL") or "http://127.0.0.1:8000").rstrip("/")
         + "/gate/delegate",
         data=json.dumps({"title": title, "prompt": prompt, "task_id": task_id,
-                         "name": name, "branch": branch, **({"tier": tier} if tier else {})}).encode("utf-8"),
+                         "name": name, "branch": branch,
+                         **({"verify": str(arguments["verify"])} if arguments.get("verify") else {}),
+                         **({"tier": tier} if tier else {})}).encode("utf-8"),
         headers={
             "content-type": "application/json",
             "x-ana-gate-token": os.environ.get("ANA_GATE_TOKEN", ""),

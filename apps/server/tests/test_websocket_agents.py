@@ -14,12 +14,7 @@ from packages.orchestrator.routing import AUTO
 
 @pytest.fixture(autouse=True)
 def without_planning(monkeypatch):
-    """These tests are about the socket, not about planning.
-
-    Every turn now asks the lead whether to delegate (there is no plan/direct
-    switch any more), and that call would consume the scripted adapter these
-    tests hand the graph. ANA_PLANNER=off is the same escape hatch operators
-    get for debugging a problem that is clearly not about planning."""
+    """Keep scripted adapters focused on the routing protocol."""
     monkeypatch.setenv("ANA_PLANNER", "off")
 
 
@@ -85,7 +80,7 @@ def client_with_both_adapters(db_pool, postgres_dsn, monkeypatch, tmp_path):
 # Frames the server sends around the content: which phase the turn is in, which
 # CLI was routed to, which model answered. Positional reads skip them, so a new
 # one does not break tests that are about the content.
-NOISE_FRAMES = {"status", "route", "model", "plan"}
+NOISE_FRAMES = {"status", "route", "model", "plan", "queue", "prompt", "context"}
 
 
 def next_content(ws, skip=NOISE_FRAMES):
@@ -99,12 +94,14 @@ def test_websocket_routes_json_frame_to_requested_agent(client_with_both_adapter
     with client_with_both_adapters.websocket_connect("/ws/chat?thread_id=ws-agents-1") as ws:
         ws.receive_json()  # thread_id
         # plan_mode off: this test is about routing a frame to an agent, not
-        # about the planner (which is on by default and adds its own frames).
+        # about the optional planner.
         ws.send_json({"prompt": "hello", "agent": "codex", "plan_mode": False})
         text_event = next_content(ws)
         result_event = next_content(ws)
 
-    assert text_event == {"type": "text", "text": "codex:hello"}
+    assert text_event["type"] == "text"
+    assert text_event["text"] == "codex:hello"
+    assert result_event["type"] == "result"
     assert result_event["agent"] == "codex"
 
 
@@ -112,9 +109,8 @@ def test_websocket_bare_text_frame_routes_to_the_default_agent(client_with_both_
     with client_with_both_adapters.websocket_connect("/ws/chat?thread_id=ws-agents-2") as ws:
         ws.receive_json()  # thread_id
         ws.send_text("hello")
-        route_event = ws.receive_json()
-        # A bare text frame takes the planner default, so the plan frame comes
-        # before the turn's own output.
+        route_event = next_content(ws, skip=NOISE_FRAMES - {"route"})
+        # Routing and queue state arrive before the agent's content.
         text_event = next_content(ws)
 
     # "hello" matches no routing rule and the thread has no history, so the

@@ -931,3 +931,41 @@ async def test_project_notes_the_lead_marked_survive_into_the_next_turn(db_pool,
     # workspace, which is where a fact about the project belongs.
     assert "[PROJECT NOTES]" in workers[1].prompts[0]
     assert "The gate owns path confinement." in workers[1].prompts[0]
+
+
+async def test_dependent_worker_sees_predecessor_commit(db_pool, tmp_path):
+    for args in (("init", "-b", "main"), (*worktrees.IDENTITY, "commit", "--allow-empty", "-m", "base")):
+        code, output = await worktrees.git(*args, cwd=str(tmp_path))
+        assert code == 0, output
+    await run_workspace_migrations(db_pool)
+    project = await create_workspace(db_pool, name="Dependencies", path=str(tmp_path))
+    lead = ScriptedAdapter([
+        '{"mode":"delegate","tasks":[{"id":"t1","title":"First","prompt":"Create file"},'
+        '{"id":"t2","title":"Second","prompt":"Read file","needs":["t1"]}]}',
+        DONE_JSON, "complete",
+    ])
+    started = []
+
+    async def open_branch(title):
+        return await create_branch(db_pool, project_id=project.id, name=title)
+
+    async def prepare(branch, title, record):
+        result = await prepare_delegated_branch(db_pool, branch.id, title)
+        return {"status": result.status, "commit": result.commit}
+
+    def factory(agent, model, effort, scope, cwd):
+        path = Path(cwd) / "upstream.txt"
+        if started:
+            assert path.read_text() == "dependency output"
+        else:
+            path.write_text("dependency output")
+        started.append(cwd)
+        return ScriptedAdapter(["done"])
+
+    config = _config(db_pool, lead, factory, project.id)
+    config["configurable"].update(workspace_dir=project.path,
+        create_task_branch=open_branch, prepare_task_branch=prepare)
+    frames, _ = await _run(build_graph(InMemorySaver()), config)
+    assert len(started) == 2
+    assert not (tmp_path / "upstream.txt").exists()
+    assert not [f for f in frames if f["type"] == "subagent" and f["is_error"]]

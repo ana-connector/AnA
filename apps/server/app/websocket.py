@@ -45,12 +45,39 @@ async def recover_interrupted_delegations(pool, runner, thread_id: str) -> None:
     for task_branch in await list_branches(pool, thread_id):
         marker = Path(task_branch.path) / ".ana" / "delegation-running.json"
         if marker.exists():
+            try:
+                saved = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                saved = {}
+            report_id = saved.get("report_id")
+            if report_id:
+                async with pool.connection() as conn:
+                    cursor = await conn.execute(
+                        "SELECT 1 FROM turns WHERE thread_id = %s "
+                        "AND meta->>'client_id' = %s AND NOT (meta ? 'error') LIMIT 1",
+                        (thread_id, report_id),
+                    )
+                    if await cursor.fetchone():
+                        marker.unlink(missing_ok=True)
+                        continue
             interrupted.append((task_branch, marker))
     if interrupted:
-        summary = "\n".join(f"- {branch.name} ({branch.branch})" for branch, _ in interrupted)
+        descriptions = []
+        for branch, marker in interrupted:
+            try:
+                saved = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                saved = {}
+            descriptions.append(
+                f"- {branch.name} ({branch.branch}), workspace_id={getattr(branch, "id", branch.branch)}\n"
+                + json.dumps(saved, ensure_ascii=False)
+            )
+        summary = "\n".join(descriptions)
         submitted = await runner.submit(
-            "[ANA] 서버 재시작으로 중단된 하위 작업입니다. 브랜치에 보존된 상태를 확인해 "
-            f"사용자에게 한 번에 보고하세요.\n\n{summary}",
+            "[ANA] 서버 재시작 후 복구한 하위 작업입니다. 저장된 결과와 브랜치 상태를 확인하세요. "
+            "완료된 작업은 검증 후 원래 요청에 따라 통합하고, 중단된 작업은 기존 브랜치에서 "
+            "대화를 이어가 완료하세요. 이미 적용된 변경을 확인하고 남은 작업만 수행하세요. "
+            f"완료 및 검증 결과를 사용자에게 보고하세요.\n\n{summary}",
             "auto", False, internal=True,
         )
         if submitted:
@@ -1445,7 +1472,9 @@ async def _build_runner(
 
     async def report_delegation(task_id: str, result: dict) -> None:
         if result.get("workspace_path"):
-            release_task_branch(result["workspace_path"])
+            from packages.governance.atomic import write_text
+            marker = Path(result["workspace_path"]) / ".ana" / "delegation-running.json"
+            write_text(marker, json.dumps({"result": result}, ensure_ascii=False))
         generation = next((key[0] for key, value in delegations.by_request.items() if value == task_id), None)
         if generation is None or generation in grouped_reports:
             return
@@ -1467,7 +1496,10 @@ async def _build_runner(
             else:
                 summaries.append(
                     f"{title} ({item.get('status', 'error')}): {item.get('error') or ''}\n"
-                    f"{item.get('output') or ''}"
+                    f"브랜치: {item.get('workspace_id') or item.get('workspace_path') or ''}\n"
+                    f"커밋: {item.get('commit') or ''}\n"
+                    f"검증: {json.dumps(item.get('verification'), ensure_ascii=False)}\n"
+                    f"{(item.get('output') or '')[-4000:]}"
                 )
         report = (
             "[ANA] 하위 작업 결과입니다. 병합 대기 중인 성공 작업을 검토하고 "
@@ -1477,8 +1509,14 @@ async def _build_runner(
             "사용자가 원래 요청한 후속 작업이 있으면 그 범위에서 마무리하세요.\n\n"
             + "\n\n".join(summaries)
         )
+        report_id = uuid.uuid4().hex
+        from packages.governance.atomic import write_text
+        for item in results:
+            if isinstance(item, dict) and item.get("workspace_path"):
+                marker = Path(item["workspace_path"]) / ".ana" / "delegation-running.json"
+                write_text(marker, json.dumps({"result": item, "report_id": report_id}, ensure_ascii=False))
         if runner is not None and not runner.closed:
-            await runner.submit(report, "auto", False, internal=True)
+            await runner.submit(report, "auto", False, client_id=report_id, internal=True)
         else:
             await gate_session.send({"type": "result", "text": report, "is_error": False})
 
@@ -1492,7 +1530,8 @@ async def _build_runner(
         )
         marker = Path(branch.path) / ".ana" / "delegation-running.json"
         marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(json.dumps({"origin": thread_id, "title": name}), encoding="utf-8")
+        from packages.governance.atomic import write_text
+        write_text(marker, json.dumps({"origin": thread_id, "title": name}))
         return branch
 
     async def save_branch_turn(branch, instruction, output, task):
@@ -1520,7 +1559,8 @@ async def _build_runner(
                 "paths": list(outcome.paths), "commit": outcome.commit}
 
     async def delegate_worker(title: str, prompt: str, task_id: str = "",
-                              name: str = "", branch_name: str = "", tier: str = "") -> dict:
+                              name: str = "", branch_name: str = "", tier: str = "",
+                              verify: str = "") -> dict:
         parent_tier = gate_session.current_tier
         parent_agent = gate_session.current_agent or ""
         parent_model = gate_session.current_model
@@ -1546,11 +1586,12 @@ async def _build_runner(
                 branch_send=app.state.runners.publish_external,
                 name=name, branch_name=branch_name, parent_tier=parent_tier, tier=tier,
                 parent_agent=parent_agent, parent_model=parent_model, parent_effort=parent_effort,
+                verify=verify,
             )
 
         return await delegations.request(
             gate_session.turn_generation, title, prompt, spawn, task_id,
-            name, branch_name, tier,
+            name, branch_name, tier, verify,
         )
 
     gate_session.delegate_worker = delegate_worker

@@ -110,10 +110,10 @@ Rules:
   skill list in your system prompt; the skill's procedure is prepended to the
   sub-agent's instruction.
 - At most %(max_tasks)d tasks. (ANA caps how many run at once separately.)
-- Workers use separate persistent branches and changes are not merged
-  automatically. Do not plan dependent tasks; combine sequential work in one
-  task, or request an explicit merge before continuing. Independent tasks with
-  empty `needs` can run in parallel.
+- Workers use separate persistent branches. ANA merges completed dependency
+  branches into each dependent worker checkout before starting it. Use `needs`
+  for sequential work. Independent tasks with empty `needs` run in parallel.
+  The lead integrates completed branches into the project and verifies it.
 - Keep ids short (t1, t2 …). `needs` may only name ids you already defined, and
   cycles are rejected.
 - Write each `prompt` so the task can be carried out from that text alone.

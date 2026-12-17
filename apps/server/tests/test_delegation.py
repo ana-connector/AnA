@@ -646,3 +646,76 @@ async def test_a_delegated_worker_is_handed_what_the_workspace_remembers(
 
     assert "The gate owns path confinement." in prompts[0]
     assert prompts[0].rstrip().endswith("Do it")
+
+
+async def test_delegate_verification_retries_only_failed_work(tmp_path, monkeypatch):
+    from packages.orchestrator.verification import VerificationResult
+    from apps.server.app import delegation
+    from unittest.mock import AsyncMock
+
+    checks = AsyncMock(side_effect=[
+        VerificationResult(True, False, command="pytest", output="assertion failed"),
+        VerificationResult(True, True, command="pytest"),
+    ])
+    monkeypatch.setattr(delegation.verification, "verify", checks)
+    prompts = []
+
+    def factory(*args):
+        worker = FakeWorker("fixed")
+        original = worker.run_stream
+
+        async def record(prompt, session_id=None):
+            prompts.append(prompt)
+            async for event in original(prompt, session_id):
+                yield event
+        worker.run_stream = record
+        return worker
+
+    result = await run_routed_task(
+        "수정", "Fix failing test", worker_factory=factory,
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(), native_agents={},
+        send=AsyncMock(), verify="pytest",
+    )
+    assert result["status"] == "done"
+    assert result["verification"]["passed"]
+    assert len(prompts) == 2
+    assert "assertion failed" in prompts[1]
+
+
+async def test_delegate_blocked_verifier_cannot_report_success(tmp_path, monkeypatch):
+    from packages.orchestrator.verification import VerificationResult
+    from apps.server.app import delegation
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(delegation.verification, "verify", AsyncMock(return_value=
+        VerificationResult(False, False, command="bad", reason="blocked")))
+    result = await run_routed_task(
+        "수정", "Fix", worker_factory=lambda *args: FakeWorker("done"),
+        workspace_dir=str(tmp_path), usage_tracker=FakeUsage(), native_agents={},
+        send=AsyncMock(), verify="bad",
+    )
+    assert result["status"] == "error"
+    assert result["error"] == "blocked"
+
+
+async def test_delegate_limits_concurrent_detached_workers(monkeypatch):
+    monkeypatch.setenv("ANA_MAX_SUBAGENTS", "2")
+    manager = DelegationManager(set())
+    release = asyncio.Event()
+    running = 0
+    peak = 0
+
+    async def work():
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await release.wait()
+        running -= 1
+        return {"status": "done"}
+
+    for index in range(5):
+        await manager.request(1, str(index), "work", work)
+    await asyncio.sleep(0)
+    assert peak == 2
+    release.set()
+    await asyncio.gather(*manager.by_id.values())

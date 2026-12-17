@@ -85,3 +85,15 @@ async def test_search_excludes_a_specific_unrelated_turn_past_the_distance_cutof
     prompts = {r["prompt"] for r in results}
     assert "What's the capital of France?" in prompts
     assert "Recommend a good pizza dough recipe" not in prompts
+
+
+async def test_project_recall_excludes_other_projects_and_current_thread(db_pool, embedding_model):
+    for thread, answer in (("project", "root"), ("project--branch", "branch"),
+                           ("other", "unrelated")):
+        await store_turn(db_pool, embedding_model, thread_id=thread, session_id=None,
+                         prompt="capital of France", response=answer, cost_usd=None)
+    results = await search_similar_turns(
+        db_pool, embedding_model, "capital of France", project_id="project",
+        exclude_thread_id="project--branch", max_distance=1.0,
+    )
+    assert [r["response"] for r in results] == ["root"]
