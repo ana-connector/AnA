@@ -68,6 +68,12 @@ export function Composer({
 }) {
   const [value, setValue] = useState(() => readChatDraft(sessionId));
   const draftRef = useRef(value);
+  const tierStorageKey = `ana:chat-routing-tier:${sessionId}`;
+  // The saved value cannot affect the initial markup: tiers load after hydration.
+  const [savedTier, setSavedTier] = useState(() => {
+    try { return localStorage.getItem(tierStorageKey); }
+    catch { return null; }
+  });
   const [routing, setRouting] = useState<ComposerRouting>();
   const [sendState, setSendState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
   const [pickingFile, setPickingFile] = useState(false);
@@ -135,6 +141,11 @@ export function Composer({
   const configured = tiers.filter((tier) => routes.some((route) => route.tier === tier));
   const offeredTiers = configured.length ? tiers.slice(tiers.indexOf(configured[0])) : [];
   const defaultTier = configured.includes("Medium") ? "Medium" : configured[0];
+  const rememberTier = (tier: string) => {
+    setSavedTier(tier);
+    try { localStorage.setItem(tierStorageKey, tier); }
+    catch { /* The selection still works when storage is unavailable. */ }
+  };
   const agents = AGENTS.filter((agent) => (routing?.agents ?? AGENTS).includes(agent));
   const adapters = [
     { key: "auto", name: "자동 CLI" },
@@ -229,6 +240,8 @@ export function Composer({
           defaultModel={preferredAgent}
           efforts={offeredTiers}
           defaultEffort={defaultTier}
+          effort={savedTier}
+          onEffortChange={rememberTier}
           describeRoute={describeRoute}
           connected={connected}
           busy={streaming}

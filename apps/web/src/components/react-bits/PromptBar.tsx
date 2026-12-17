@@ -73,6 +73,7 @@ export interface PromptBarProps {
   defaultModel?: string;
   efforts?: string[];
   defaultEffort?: string;
+  effort?: string | null;
   onEffortChange?: (effort: string) => void;
   busy?: boolean;
   onSend: (text: string, detail: PromptBarSendDetail) => Promise<boolean>;
@@ -266,6 +267,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   defaultModel = '',
   efforts = DEFAULT_EFFORTS,
   defaultEffort = '',
+  effort,
   onEffortChange,
   busy = false,
   onSend,
@@ -324,7 +326,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const activeKey = list[cursor]?.key;
   const canSend = connected && !sending && (draft.trim().length > 0 || attachments.length > 0);
   const armed = busy || canSend;
-  const selectedIndex = efforts.indexOf(selection ?? defaultEffort);
+  const selectedEffort = effort === undefined ? selection : effort;
+  const selectedIndex = efforts.indexOf(selectedEffort ?? defaultEffort);
   const defaultIndex = efforts.indexOf(defaultEffort);
   const effortIndex = selectedIndex >= 0 ? selectedIndex : Math.max(0, defaultIndex);
   const level = efforts[effortIndex] ?? '';
@@ -493,10 +496,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
   }, [illuminated, reduce, sparkEffect, sparkBoost, sparkColor]);
 
   const setEffort = (i: number) => {
-    const next = Math.max(0, Math.min(efforts.length - 1, i));
-    if (next === effortIndex) return;
-    setSelection(efforts[next]);
-    onEffortChange?.(efforts[next]);
+    const next = efforts[i];
+    if (next === undefined || next === selectedEffort) return;
+    if (effort === undefined) setSelection(next);
+    onEffortChange?.(next);
   };
   const effortFromPointer = (e: PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
