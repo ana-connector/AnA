@@ -335,9 +335,9 @@ def test_codex_without_a_sandbox_mode_still_runs_the_hook(tmp_path):
     assert "--dangerously-bypass-hook-trust" in args
 
 
-def test_plan_mode_reaches_the_graph(client, monkeypatch):
-    """A regression guard: the flag has to survive parse → queue → astream, and
-    a missing key in the astream payload silently disables planning."""
+def test_project_lead_uses_detached_workflow_with_legacy_plan_mode(client, monkeypatch):
+    """Project leads keep accepting requests while detached workers execute,
+    including when a legacy client requests the synchronous planner."""
     import apps.server.app.graph as graph_module
 
     monkeypatch.setenv("ANA_PLANNER", "on")
@@ -360,7 +360,7 @@ def test_plan_mode_reaches_the_graph(client, monkeypatch):
             while not seen and time.monotonic() < deadline:
                 time.sleep(0.01)
 
-    assert seen == [True]
+    assert seen == [False]
 
 
 def test_planning_is_opt_in(monkeypatch):

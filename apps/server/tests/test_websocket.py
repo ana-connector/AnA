@@ -142,7 +142,9 @@ def test_websocket_sends_thread_id_first_then_echoes_prompt(client_with_fake_ada
     # "text" events carry only {type, text} (Task 4's call_lead_agent only
     # writes the full session_id/is_error payload for non-"text" events —
     # see graph.py's writer() calls and useChatSocket.ts's ChatEvent type).
-    assert second == {"type": "text", "text": "echo:hello"}
+    assert second["type"] == "text"
+    assert second["text"].startswith("echo:[PROJECT STATE]")
+    assert second["text"].endswith("\n\nhello")
     assert third["type"] == "result"
 
 
@@ -402,7 +404,9 @@ def test_a_turn_survives_the_browser_leaving_and_shows_what_it_missed(
                 assert frame["text"] == "done"
 
     # One CLI call for one prompt: the turn was never restarted.
-    assert adapter.calls == ["long job"]
+    assert len(adapter.calls) == 1
+    assert adapter.calls[0].startswith("[PROJECT STATE]")
+    assert adapter.calls[0].endswith("\n\nlong job")
 
 
 def test_background_turns_off_restores_the_old_lifetime(

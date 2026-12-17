@@ -24,6 +24,8 @@ from psycopg_pool import AsyncConnectionPool
 from packages.governance.workspace import session_workspace, workspace_root
 from packages.orchestrator.worktrees import IDENTITY
 
+from packages.orchestrator.project import PROJECT_MIGRATIONS
+
 WORKSPACE_MIGRATIONS = """
 CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -87,7 +89,7 @@ CREATE TABLE IF NOT EXISTS workspace_task_state (
     PRIMARY KEY (thread_id, client_id, task_id)
 );
 
-"""
+""" + PROJECT_MIGRATIONS
 
 # A 64px PNG is a few kB; an SVG with a font in it is not. The limit is on the
 # stored string, which is what every workspace listing carries over the wire.

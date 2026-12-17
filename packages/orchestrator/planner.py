@@ -53,8 +53,9 @@ If one agent can complete the request in this conversation, using tools directly
 
 Use "read" only when you know the whole task is read-only. ANA grants this
 scope for the execution call; the gate still applies workspace and governance
-rules. Prefer execute for one investigation, fix, command, commit or other
-straightforward task, even if it needs several tool calls.
+rules. Use execute for lead investigation, review, integration and verification.
+Delegate implementation and fixes, including small steps, unless the user
+explicitly asks the lead to implement directly.
 
 If independent tasks clearly benefit from parallel work or isolation, delegate:
 {"mode": "delegate",

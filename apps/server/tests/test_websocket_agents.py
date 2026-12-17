@@ -100,7 +100,8 @@ def test_websocket_routes_json_frame_to_requested_agent(client_with_both_adapter
         result_event = next_content(ws)
 
     assert text_event["type"] == "text"
-    assert text_event["text"] == "codex:hello"
+    assert text_event["text"].startswith("codex:[PROJECT STATE]")
+    assert text_event["text"].endswith("\n\nhello")
     assert result_event["type"] == "result"
     assert result_event["agent"] == "codex"
 

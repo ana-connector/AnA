@@ -216,12 +216,12 @@ def test_delegate_endpoint_runs_the_bound_worker(client):
     assert called[-1] == ("", "", "existing-task")
 
     session.reporting_delegations = True
-    blocked = client.post(
+    follow_up = client.post(
         "/gate/delegate", headers={"x-ana-gate-token": session.token},
         json={"title": "작업 다시 시작", "prompt": "Retry the task"},
     )
-    assert blocked.json()["status"] == "error"
-    assert len(called) == 2
+    assert follow_up.json()["status"] == "done"
+    assert len(called) == 3
     inspected = client.post(
         "/gate/delegate", headers={"x-ana-gate-token": session.token},
         json={"task_id": "existing-task"},

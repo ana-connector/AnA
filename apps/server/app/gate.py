@@ -145,6 +145,10 @@ class SubagentEvent(BaseModel):
 
 
 class DelegateRequest(BaseModel):
+    goal_id: str = ""
+    workspace_id: str = ""
+    needs: list[str] = []
+    priority: int = 0
     verify: str = ""
     title: str = ""
     prompt: str = ""
@@ -165,11 +169,16 @@ async def gate_delegate(
         raise HTTPException(status_code=403, detail="unknown gate token")
     if session.delegate_worker is None:
         raise HTTPException(status_code=409, detail="no worker runner for this session")
-    if session.reporting_delegations and not body.task_id.strip():
-        return {"status": "error", "error": "하위 작업 결과를 보고하는 턴입니다. 새 하위 작업을 시작하려면 사용자 요청이 필요합니다."}
     if not body.task_id and (not body.title.strip() or not body.prompt.strip()):
         raise HTTPException(status_code=422, detail="title and prompt are required")
     tier = body.tier.strip()[:64]
+    if body.goal_id or body.needs or body.priority or body.workspace_id:
+        return await session.delegate_worker(
+            body.title.strip()[:120], body.prompt.strip(), body.task_id.strip(),
+            body.name.strip(), body.branch.strip(), tier, verify=body.verify.strip(),
+            goal_id=body.goal_id, needs=body.needs, priority=body.priority,
+            workspace_id=body.workspace_id,
+        )
     if body.verify.strip():
         return await session.delegate_worker(
             body.title.strip()[:120], body.prompt.strip(), body.task_id.strip(),
@@ -187,6 +196,35 @@ async def gate_delegate(
     return await session.delegate_worker(
         body.title.strip()[:120], body.prompt.strip(), body.task_id.strip()
     )
+
+
+class ProjectAction(BaseModel):
+    amends_request: bool = False
+    action: str
+    goal_id: str = ""
+    task_id: str = ""
+    question_id: str = ""
+    answers: list[str | list[str]] = []
+    criteria: str = ""
+    verify: str = ""
+    status: str = ""
+    operation: str = ""
+    instruction: str = ""
+    priority: int = 0
+
+
+@router.post("/gate/project")
+async def gate_project(request: Request, body: ProjectAction,
+                       x_ana_gate_token: str = Header(default="")) -> dict:
+    session = request.app.state.gate_registry.get(x_ana_gate_token)
+    if session is None:
+        raise HTTPException(status_code=403, detail="unknown gate token")
+    if session.project is None:
+        raise HTTPException(status_code=409, detail="no project lead for this session")
+    try:
+        return await session.project.action(**body.model_dump())
+    except ValueError as exc:
+        return {"status": "error", "error": str(exc)}
 
 
 @router.post("/gate/subagent")
@@ -293,6 +331,14 @@ async def gate_ask(
         raise HTTPException(status_code=422, detail="each question needs two choices or a labelled input")
 
     payload = [q.model_dump() for q in questions]
+    if body.role == "worker" and session.project is not None:
+        session.activity.hold(body.agent_id)
+        try:
+            return await session.project.ask(body.agent_id or "", payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        finally:
+            session.activity.release(body.agent_id)
     # Same reason as an approval: the agent is waiting on a person, and a
     # question can sit unanswered far longer than an approval does.
     session.activity.hold(body.agent_id)
@@ -566,14 +612,36 @@ async def gate_merge_branch(
             pass
     if (marker.is_file() and not completed) or (runner is not None and runner.busy):
         raise HTTPException(status_code=409, detail="브랜치 작업이 아직 진행 중입니다.")
+    session = request.app.state.gate_registry.get(x_ana_gate_token)
+    coordinator = session.project if session is not None else None
+    task = None
+    integration_options = {}
+    if coordinator is not None:
+        task = next((t for t in reversed(list(coordinator.state["tasks"].values()))
+                     if t.get("workspace_id") == branch.id), None)
+        if task is not None:
+            if task["status"] not in ("done", "integrated"):
+                raise HTTPException(status_code=409, detail="최신 요구사항의 작업 완료를 기다려야 합니다.")
+            goal = coordinator.state["goals"][task["goal_id"]]
+            commands = tuple(dict.fromkeys(c for c in (task.get("verify"), goal.get("verify")) if c))
+            if commands:
+                integration_options["verify_commands"] = commands
     if options.retire:
         outcome = await finish_delegated_branch(
             request.app.state.pool, branch.id, branch.name, commit_project=options.commit_project,
+            **integration_options,
         )
     else:
         outcome = await merge_branch(
             request.app.state.pool, branch.id, commit_project=options.commit_project,
+            **integration_options,
         )
+    if task is not None:
+        if outcome.status in ("merged", "empty"):
+            task["status"] = "integrated"
+        else:
+            task["integration_error"] = outcome.detail
+        await coordinator.save()
     return {
         "status": outcome.status,
         "detail": outcome.detail,

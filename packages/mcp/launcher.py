@@ -39,7 +39,8 @@ def write_launcher(server: ResolvedServer, state_dir: os.PathLike | str) -> Path
     if token:
         # Several conversations can prepare MCP configs at once. A shared
         # ask.env would give one conversation another's token.
-        directory = directory / "sessions" / hashlib.sha256(token.encode()).hexdigest()
+        identity = token + server.env.get("ANA_GATE_ROLE", "") + server.env.get("ANA_GATE_AGENT_ID", "")
+        directory = directory / "sessions" / hashlib.sha256(identity.encode()).hexdigest()
         directory.mkdir(parents=True, exist_ok=True)
         os.chmod(directory, 0o700)
     env_path = directory / f"{server.name}.env"

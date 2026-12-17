@@ -131,6 +131,16 @@ class TurnRunner:
         ) or not self.queue.empty()
 
     async def _record_tasks(self, frame: dict) -> None:
+        project = getattr(self.gate_session, "project", None)
+        card = frame.get("task") or {}
+        task_id = str(card.get("id", "")).removeprefix("native:routed:")
+        if project is not None and task_id in project.state["tasks"]:
+            task = project.state["tasks"][task_id]
+            metadata = {key: card[key] for key in ("workspace_id", "workspace_path", "branch", "runtime_id")
+                        if card.get(key) and task.get(key) != card[key]}
+            if metadata:
+                task.update(metadata)
+                await project.save()
         if self.task_store is None or not self.client_id:
             return
         tasks = frame.get("tasks", []) if frame.get("type") == "plan" else []
@@ -316,10 +326,19 @@ class TurnRunner:
         # outlive the connection that asked for it.
         if self.before_turn is not None:
             await self.before_turn()
+        if getattr(self.gate_session, "project", None) is not None:
+            context = await self.gate_session.project.prepare_turn(
+                prompt, self.client_id, bool(self.config["configurable"].get("internal_turn"))
+            )
+            self.config["configurable"]["project_context"] = context
+            # Project work runs through detached workers so the lead stays responsive.
+            plan_mode = False
         timeline = TurnTimeline()
         self.gate_session.turn_generation += 1
         self.gate_session.timeline = timeline
-        self.gate_session.native_agents.clear()
+        for agent_id, task in list(self.gate_session.native_agents.items()):
+            if task.get("status") not in ("running", "queued", "waiting"):
+                self.gate_session.native_agents.pop(agent_id, None)
         self.gate_session.pending_native_titles.clear()
         self.config["configurable"]["timeline"] = timeline
         self.config["configurable"]["native_agents"] = self.gate_session.native_agents
@@ -331,6 +350,7 @@ class TurnRunner:
                 agent = initial["agent"] if agent == "auto" else agent
             if self.config["configurable"].get("worker_branch"):
                 plan_mode = False
+            had_error = False
             async for event in self.graph.astream(
                 {
                     "prompt": prompt,
@@ -349,7 +369,10 @@ class TurnRunner:
                 config=self.config,
                 stream_mode="custom",
             ):
+                had_error = had_error or event.get("type") == "error" or bool(event.get("is_error"))
                 await self.emit(event)
+            if getattr(self.gate_session, "project", None) is not None and not had_error:
+                await self.gate_session.project.acknowledge()
         finally:
             self.gate_session.timeline = None
             self.config["configurable"].pop("timeline", None)

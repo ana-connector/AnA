@@ -31,6 +31,53 @@ TOOL = {
 }
 
 
+def _tool(name, description, properties, required=()):
+    return {"name": name, "description": description, "inputSchema": {
+        "type": "object", "properties": properties, "required": list(required),
+    }}
+
+
+TEXT = {"type": "string"}
+PROJECT_TOOLS = [
+    _tool("project_state", "Read durable goals, tasks, questions and shared decisions. Pass task_id for a full task record beyond the bounded shared snapshot.", {"task_id": TEXT}),
+    _tool("update_goal", "Set acceptance criteria, verification command and active/blocked/done status for an existing goal.", {
+        "goal_id": TEXT, "criteria": TEXT, "verify": TEXT,
+        "amends_request": {"type": "boolean", "description": "Link the current new user request to this existing goal as an amendment"},
+        "status": {"type": "string", "enum": ["active", "blocked", "done"]},
+    }),
+    _tool("answer_question", "Answer every question in a worker_question event. Ask the user yourself only when needed, then relay their answers here.", {
+        "question_id": TEXT, "answers": {"type": "array", "items": {"oneOf": [TEXT, {"type": "array", "items": TEXT}]}},
+    }, ("question_id", "answers")),
+    _tool("control_task", "Update an active worker's complete requirements, cancel work, or change queued priority. Updates preserve the branch and restart the worker on the new revision.", {
+        "task_id": TEXT, "operation": {"type": "string", "enum": ["update", "cancel", "priority"]},
+        "instruction": TEXT, "verify": TEXT, "priority": {"type": "integer"},
+    }, ("task_id", "operation")),
+]
+PROJECT_ACTIONS = {"project_state": "state", "update_goal": "goal", "answer_question": "answer", "control_task": "control"}
+TOOL["inputSchema"]["properties"].update({
+    "goal_id": {"type": "string", "description": "Existing goal from project_state; defaults to the current goal"},
+    "workspace_id": {"type": "string", "description": "Resume an existing inactive worker branch for corrections, conflicts or restart recovery. Preserve existing work."},
+    "needs": {"type": "array", "items": TEXT, "description": "Task IDs whose verified work is required first"},
+    "priority": {"type": "integer", "description": "Lower numbers start first among queued tasks"},
+})
+
+
+def _project_call(name, arguments):
+    request = urllib.request.Request(
+        (os.environ.get("ANA_GATE_URL") or "http://127.0.0.1:8000").rstrip("/") + "/gate/project",
+        data=json.dumps({**arguments, "action": PROJECT_ACTIONS[name]}).encode(),
+        headers={"content-type": "application/json", "x-ana-gate-token": os.environ.get("ANA_GATE_TOKEN", "")},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_timeout()) as response:
+            result = json.load(response)
+        return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                "isError": result.get("status") == "error"}
+    except Exception as exc:
+        return {"content": [{"type": "text", "text": f"project request failed: {exc}"}], "isError": True}
+
+
 # The lead's wait on a worker is no longer a deadline. ANA decides when a
 # worker is finished or gone — it watches the worker's activity and answers as
 # soon as either happens (packages/orchestrator/activity.py) — so this only has
@@ -63,7 +110,8 @@ def _call(arguments: dict) -> dict:
         data=json.dumps({"title": title, "prompt": prompt, "task_id": task_id,
                          "name": name, "branch": branch,
                          **({"verify": str(arguments["verify"])} if arguments.get("verify") else {}),
-                         **({"tier": tier} if tier else {})}).encode("utf-8"),
+                         **({"tier": tier} if tier else {}),
+                         **{key: arguments[key] for key in ("goal_id", "needs", "priority", "workspace_id") if key in arguments}}).encode("utf-8"),
         headers={
             "content-type": "application/json",
             "x-ana-gate-token": os.environ.get("ANA_GATE_TOKEN", ""),
@@ -107,9 +155,12 @@ def handle(message: dict) -> dict | None:
     if method == "ping":
         return {"jsonrpc": "2.0", "id": message_id, "result": {}}
     if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": message_id, "result": {"tools": [TOOL]}}
+        return {"jsonrpc": "2.0", "id": message_id, "result": {"tools": [TOOL, *PROJECT_TOOLS]}}
     if method == "tools/call":
         params = message.get("params") or {}
+        if params.get("name") in PROJECT_ACTIONS:
+            return {"jsonrpc": "2.0", "id": message_id,
+                    "result": _project_call(params["name"], params.get("arguments") or {})}
         if params.get("name") != TOOL_NAME:
             return {"jsonrpc": "2.0", "id": message_id,
                     "error": {"code": -32602, "message": "unknown tool"}}

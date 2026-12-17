@@ -35,7 +35,9 @@ TOOL_NAME = "ask_user"
 # English, like every other text a model reads here; the questions themselves are
 # read by a person, so the description says to write those in Korean.
 TOOL_DESCRIPTION = (
-    "Ask the user directly and wait for the answer. Use it only when the answer "
+    "For implementation workers, ask the project lead and wait for its answer. "
+    "The lead consults the user only when necessary. For the lead, ask the user directly. "
+    "Use it only when the answer "
     "changes what gets built: a fork in the requirements, a choice that is hard "
     "to undo, a value only they know (target environment, priorities). Do not ask "
     "what could be found by reading the code — have a sub-agent check instead. "

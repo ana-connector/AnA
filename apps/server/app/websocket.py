@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,8 @@ def branch_turn_content(instruction: str, output: str, task: dict, secrets: list
     ):
         append_text(blocks, response)
     meta = {"blocks": blocks}
+    if task.get("runtime_id"):
+        meta["runtime_id"] = task["runtime_id"]
     if task.get("error"):
         meta["error"] = masked(task["error"])
     return masked(instruction), response, meta
@@ -42,7 +45,13 @@ async def recover_interrupted_delegations(pool, runner, thread_id: str) -> None:
     """Tell a newly connected lead which worker checkouts outlived the server."""
     from packages.orchestrator.workspaces import list_branches
     interrupted = []
+    coordinator = getattr(getattr(runner, "gate_session", None), "project", None)
+    if coordinator is not None:
+        await coordinator.load()
     for task_branch in await list_branches(pool, thread_id):
+        if coordinator is not None and any(t.get("workspace_id") == task_branch.id
+                                           for t in coordinator.state["tasks"].values()):
+            continue
         marker = Path(task_branch.path) / ".ana" / "delegation-running.json"
         if marker.exists():
             try:
@@ -369,6 +378,14 @@ def _drop_finished_workers(adapters: dict) -> None:
             adapters.pop(key, None)
 
 
+def _worker_home(directory: str, env: dict, workspace: str | None) -> str:
+    identity = env.get("ANA_GATE_AGENT_ID")
+    if not identity:
+        return directory
+    key = hashlib.sha256(f"{identity}:{workspace or WORKSPACE_DIR}".encode()).hexdigest()[:24]
+    return os.path.join(directory, "workers", key)
+
+
 def build_kimi_adapter(
     gate_token: Optional[str] = None,
     extra_env: Optional[dict] = None,
@@ -392,7 +409,7 @@ def build_kimi_adapter(
     env.update((scope or Scope()).to_env())
     resolved_effort = effort or default_kimi_effort_from_settings()
     home = prepare_kimi_home(
-        os.path.join(ANA_STATE_DIR, "kimi_home", resolved_effort or "default"),
+        _worker_home(os.path.join(ANA_STATE_DIR, "kimi_home", resolved_effort or "default"), env, workspace_dir),
         KIMI_SOURCE_HOME,
         python_executable=sys.executable,
         effort=resolved_effort,
@@ -465,7 +482,7 @@ def build_cursor_adapter(
     env["ANA_GATE_ROLE"] = role
     env.update((scope or Scope()).to_env())
     home = prepare_cursor_home(
-        os.path.join(ANA_STATE_DIR, "cursor_home"),
+        _worker_home(os.path.join(ANA_STATE_DIR, "cursor_home"), env, workspace_dir),
         CURSOR_SOURCE_CONFIG,
     )
     env["HOME"] = str(home)
@@ -1138,11 +1155,14 @@ async def _build_runner(
     if worker_branch:
         async with app.state.pool.connection() as conn:
             row = await (await conn.execute(
-                """SELECT agent, session_id FROM turns
+                """SELECT agent, session_id, meta->>'runtime_id' FROM turns
                    WHERE thread_id = %s ORDER BY id DESC LIMIT 1""", (thread_id,)
             )).fetchone()
         if row and row[0] in AGENTS:
             initial_worker = {"agent": row[0], "session_id": row[1]}
+            if len(row) > 2 and row[2]:
+                initial_worker["runtime_id"] = row[2]
+                secret_env = {**secret_env, "ANA_GATE_AGENT_ID": row[2]}
 
     gate_registry = app.state.gate_registry
     gate_session = gate_registry.register(
@@ -1392,16 +1412,18 @@ async def _build_runner(
         effort: Optional[str] = None,
         scope: Optional[Scope] = None,
         worker_workspace: Optional[str] = None,
+        *, agent_id: str = "",
     ):
         """A fresh adapter per sub-agent task. The pre-built trio each hold one
         subprocess handle, so several concurrent workers sharing one object
         would overwrite and terminate each other."""
         # role="worker": sub-agents are the ones allowed to touch files and run
         # commands, and the gate reads that from their environment.
+        worker_env = {**secret_env, **({"ANA_GATE_AGENT_ID": agent_id} if agent_id else {})}
         if agent == "codex":
             built = build_codex_adapter(
                 gate_session.token,
-                extra_env=secret_env,
+                extra_env=worker_env,
                 workspace_dir=worker_workspace or workspace_dir,
                 model=model,
                 effort=effort,
@@ -1411,7 +1433,7 @@ async def _build_runner(
         elif agent == "kimi":
             built = build_kimi_adapter(
                 gate_session.token,
-                extra_env=secret_env,
+                extra_env=worker_env,
                 workspace_dir=worker_workspace or workspace_dir,
                 model=model,
                 effort=effort,
@@ -1421,7 +1443,7 @@ async def _build_runner(
         elif agent == "cursor":
             built = build_cursor_adapter(
                 gate_session.token,
-                extra_env=secret_env,
+                extra_env=worker_env,
                 workspace_dir=worker_workspace or workspace_dir,
                 model=model,
                 effort=effort,
@@ -1431,7 +1453,7 @@ async def _build_runner(
         elif agent == "opencode":
             built = build_opencode_adapter(
                 gate_session.token,
-                extra_env=secret_env,
+                extra_env=worker_env,
                 workspace_dir=worker_workspace or workspace_dir,
                 model=model,
                 effort=effort,
@@ -1441,7 +1463,7 @@ async def _build_runner(
         elif agent == "tapie":
             built = build_ai_route_adapter(
                 gate_session.token,
-                extra_env=secret_env,
+                extra_env=worker_env,
                 workspace_dir=worker_workspace or workspace_dir,
                 model=model,
                 effort=effort,
@@ -1451,7 +1473,7 @@ async def _build_runner(
         else:
             built = build_adapter(
                 gate_session.token,
-                extra_env=secret_env,
+                extra_env=worker_env,
                 workspace_dir=worker_workspace or workspace_dir,
                 model=model,
                 effort=effort,
@@ -1463,62 +1485,59 @@ async def _build_runner(
         adapters[f"worker/{agent}/{uuid.uuid4().hex[:8]}"] = built
         return built
 
+    def worker_for_task(agent_id, *arguments):
+        return worker_factory(*arguments, agent_id=agent_id)
+
+    worker_factory.for_task = worker_for_task
+
     delegations = DelegationManager(gate_session.active_delegations)
 
-    grouped_reports: set[int] = set()
+    from packages.orchestrator.project import ProjectCoordinator
+
+    async def submit_project_event(goal_id, kind, payload):
+        runner = app.state.runners.get(thread_id)
+        report = (
+            f"[ANA GOAL {goal_id}] [EVENT {payload.get('event_id', '')}] {kind}\n"
+            "Handle this event for the existing goal. Resume interrupted work with "
+            "delegate.run_task(workspace_id=...) on the preserved branch. If no checkout exists, "
+            "cancel the interrupted task and reassign its stored requirements. "
+            "Use current PROJECT STATE when an event predates a user edit. Answer worker questions with "
+            "delegate.answer_question. Review completed branches, integrate and verify them. "
+            "Delegate corrections or next steps within the original goal when needed. "
+            "Keep serving new user requests while workers run.\n"
+            + json.dumps(payload, ensure_ascii=False)
+        )
+        report_id = uuid.uuid4().hex
+        workspace_path = payload.get("workspace_path")
+        if workspace_path:
+            from packages.governance.atomic import write_text
+            marker = Path(workspace_path) / ".ana" / "delegation-running.json"
+            write_text(marker, json.dumps({"result": payload, "report_id": report_id}, ensure_ascii=False))
+        if runner is not None and not runner.closed:
+            await runner.submit(report, "auto", False, client_id=report_id, internal=True)
+        else:
+            await gate_session.send({"type": "result", "text": report, "is_error": False})
+
+    coordinator = ProjectCoordinator(
+        thread_id, app.state.pool, submit_project_event,
+        clean=lambda text: mask_secrets(text, registered_secrets), workspace_dir=workspace_dir,
+    )
+    coordinator.manager = delegations
+    if role == "lead":
+        gate_session.project = coordinator
 
     def release_task_branch(workspace_path: str) -> None:
         (Path(workspace_path) / ".ana" / "delegation-running.json").unlink(missing_ok=True)
 
     async def report_delegation(task_id: str, result: dict) -> None:
-        if result.get("workspace_path"):
-            from packages.governance.atomic import write_text
-            marker = Path(result["workspace_path"]) / ".ana" / "delegation-running.json"
-            write_text(marker, json.dumps({"result": result}, ensure_ascii=False))
-        generation = next((key[0] for key, value in delegations.by_request.items() if value == task_id), None)
-        if generation is None or generation in grouped_reports:
-            return
-        grouped_reports.add(generation)
-        if len(grouped_reports) > 100:
-            grouped_reports.discard(min(grouped_reports))
-        runner = app.state.runners.get(thread_id)
-        if runner is not None and runner.current_turn_task is not None:
-            await asyncio.gather(asyncio.shield(runner.current_turn_task), return_exceptions=True)
-        members = [(key[1], delegations.by_id[value]) for key, value in delegations.by_request.items()
-                   if key[0] == generation]
-        results = await asyncio.gather(
-            *(asyncio.shield(member) for _, member in members), return_exceptions=True,
-        )
-        summaries = []
-        for (title, _), item in zip(members, results):
-            if isinstance(item, BaseException):
-                summaries.append(f"{title} (실패): {item or '작업이 중지됐습니다.'}")
-            else:
-                summaries.append(
-                    f"{title} ({item.get('status', 'error')}): {item.get('error') or ''}\n"
-                    f"브랜치: {item.get('workspace_id') or item.get('workspace_path') or ''}\n"
-                    f"커밋: {item.get('commit') or ''}\n"
-                    f"검증: {json.dumps(item.get('verification'), ensure_ascii=False)}\n"
-                    f"{(item.get('output') or '')[-4000:]}"
-                )
-        report = (
-            "[ANA] 하위 작업 결과입니다. 병합 대기 중인 성공 작업을 검토하고 "
-            "원래 요청에 따라 리드가 branch.merge_branch로 병합하세요. "
-            "각 작업의 검증, 병합, 배포 상태를 실제 확인한 범위에서 "
-            "사용자에게 한 번에 보고하세요. 실패는 원인과 보존된 브랜치를 알려 주세요. "
-            "사용자가 원래 요청한 후속 작업이 있으면 그 범위에서 마무리하세요.\n\n"
-            + "\n\n".join(summaries)
-        )
-        report_id = uuid.uuid4().hex
-        from packages.governance.atomic import write_text
-        for item in results:
-            if isinstance(item, dict) and item.get("workspace_path"):
-                marker = Path(item["workspace_path"]) / ".ana" / "delegation-running.json"
-                write_text(marker, json.dumps({"result": item, "report_id": report_id}, ensure_ascii=False))
-        if runner is not None and not runner.closed:
-            await runner.submit(report, "auto", False, client_id=report_id, internal=True)
-        else:
-            await gate_session.send({"type": "result", "text": report, "is_error": False})
+        await coordinator.finish_task(task_id, result)
+        record = coordinator.state["tasks"][task_id]
+        card = gate_session.native_agents.get(f"routed:{task_id}")
+        if card is not None:
+            card.update(status=record["status"], error=record.get("error", ""), revision=record["revision"])
+            await gate_session.send({"type": "subagent", "text": "", "session_id": None,
+                                     "is_error": record["status"] in ("error", "superseded"),
+                                     "agent": card.get("agent"), "task": dict(card)})
 
     delegations.on_complete = report_delegation
 
@@ -1560,15 +1579,80 @@ async def _build_runner(
 
     async def delegate_worker(title: str, prompt: str, task_id: str = "",
                               name: str = "", branch_name: str = "", tier: str = "",
-                              verify: str = "") -> dict:
+                              verify: str = "", goal_id: str = "",
+                              needs: list[str] | None = None, priority: int = 0,
+                              workspace_id: str = "") -> dict:
+        if task_id:
+            return await delegations.request(gate_session.turn_generation, title, prompt,
+                                             lambda: None, task_id)
+        goal_id = goal_id or coordinator.current_goal
+        request_prompt = prompt + "\n[ASSIGNMENT] " + json.dumps({
+            "goal_id": goal_id, "workspace_id": workspace_id, "needs": needs or [],
+        }, sort_keys=True)
+        key = (gate_session.turn_generation, title, request_prompt, name, branch_name, tier, verify)
+        existing = delegations.by_request.get(key)
+        if existing:
+            return await delegations.request(gate_session.turn_generation, title, prompt,
+                                             lambda: None, existing)
+        existing_branch = None
+        if workspace_id:
+            existing_branch = await get_workspace(app.state.pool, workspace_id)
+            owner = await get_workspace(app.state.pool, thread_id)
+            owner_id = (owner.conversation_of or owner.id) if owner else thread_id
+            if existing_branch is None or existing_branch.parent_id != owner_id:
+                return {"status": "error", "error": "이 프로젝트의 작업 브랜치가 아닙니다."}
+            if any(t.get("workspace_id") == workspace_id and t["status"] in ("running", "queued", "waiting")
+                   for t in coordinator.state["tasks"].values()):
+                return {"status": "error", "error": "이 브랜치의 워커가 아직 실행 중입니다."}
+        goal_id = goal_id or coordinator.current_goal
+        new_task_id = uuid.uuid4().hex
+        try:
+            await coordinator.add_task(new_task_id, title, prompt, goal_id, needs or [], priority)
+        except ValueError as exc:
+            return {"status": "error", "error": str(exc)}
+        coordinator.state["tasks"][new_task_id]["verify"] = verify
+        if existing_branch is not None:
+            for old in coordinator.state["tasks"].values():
+                if old.get("workspace_id") == workspace_id:
+                    old["status"] = "superseded"
+            coordinator.state["tasks"][new_task_id]["workspace_id"] = workspace_id
+        for need in needs or []:
+            if need not in delegations.by_id:
+                previous = coordinator.state["tasks"][need]
+                if previous["status"] in ("done", "integrated"):
+                    future = asyncio.get_running_loop().create_future()
+                    future.set_result({**previous, "status": "done"})
+                    delegations.by_id[need] = future
+        await coordinator.save()
         parent_tier = gate_session.current_tier
         parent_agent = gate_session.current_agent or ""
         parent_model = gate_session.current_model
         parent_effort = gate_session.current_effort
         current_runner = app.state.runners.get(thread_id)
         origin_client_id = current_runner.client_id if current_runner else ""
+        queued_card = {
+            "id": f"native:routed:{new_task_id}", "title": title, "status": "queued",
+            "agent": parent_agent or "auto", "model": parent_model, "goal_id": goal_id,
+            "revision": 1, "priority": priority, "prompt": mask_secrets(prompt, registered_secrets),
+            "turn_client_id": origin_client_id, "tools": [], "blocks": [], "output": "",
+        }
+        gate_session.native_agents[f"routed:{new_task_id}"] = queued_card
+        await gate_session.send({"type": "subagent", "text": "", "session_id": None,
+                                 "is_error": False, "agent": queued_card["agent"], "task": dict(queued_card)})
+
+        async def task_checkout(title, branch_name=""):
+            if existing_branch is not None:
+                branch_runner = app.state.runners.get(existing_branch.id)
+                if branch_runner is not None and branch_runner.busy:
+                    raise ValueError("브랜치 대화가 실행 중입니다.")
+                return existing_branch
+            return await create_task_branch(title, branch_name)
 
         async def spawn() -> dict:
+            record = coordinator.state["tasks"][new_task_id]
+            record["status"] = "running"
+            await coordinator.save()
+            upstream = tuple(coordinator.state["tasks"][need] for need in record["needs"])
             return await run_routed_task(
                 title, prompt, worker_factory=worker_factory,
                 workspace_dir=workspace_dir, usage_tracker=app.state.usage_tracker,
@@ -1580,18 +1664,20 @@ async def _build_runner(
                 # Names the worker's branch and worktree, so two browser tabs on the
                 # same workspace cannot pick the same one.
                 thread_id=thread_id, origin_client_id=origin_client_id,
-                create_task_branch=create_task_branch,
+                create_task_branch=task_checkout,
                 save_branch_turn=save_branch_turn,
                 prepare_task_branch=prepare_task_branch,
                 branch_send=app.state.runners.publish_external,
                 name=name, branch_name=branch_name, parent_tier=parent_tier, tier=tier,
                 parent_agent=parent_agent, parent_model=parent_model, parent_effort=parent_effort,
-                verify=verify,
+                verify=lambda: record.get("verify", ""), task_id=new_task_id, control=coordinator.controls[new_task_id],
+                project_context=coordinator.context, upstream=upstream,
             )
 
         return await delegations.request(
-            gate_session.turn_generation, title, prompt, spawn, task_id,
-            name, branch_name, tier, verify,
+            gate_session.turn_generation, title, request_prompt, spawn, task_id,
+            name, branch_name, tier, verify, new_task_id=new_task_id,
+            needs=tuple(needs or []), priority=priority,
         )
 
     gate_session.delegate_worker = delegate_worker
@@ -1646,13 +1732,13 @@ async def _build_runner(
         }:
             return
         next_env = {secret.name: secret.value for secret in fresh}
+        if initial_worker and initial_worker.get("runtime_id"):
+            next_env["ANA_GATE_AGENT_ID"] = initial_worker["runtime_id"]
         replacements = _replacement_lead_adapters(
             adapters, gate_session.token, next_env, workspace_dir, role
         )
         for name, old in list(adapters.items()):
             if name.startswith("worker/"):
-                # Every worker from the previous turn has finished by now.
-                adapters.pop(name)
                 continue
             process = getattr(old, "_process", None)
             if process is not None and process.returncode is None:

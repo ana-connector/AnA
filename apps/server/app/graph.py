@@ -80,7 +80,7 @@ logger = logging.getLogger("ana.graph")
 
 # Resumed CLI sessions can retain an older system prompt even after the server
 # image changes. Bump this when lead permissions or instructions change.
-CLI_INSTRUCTIONS_VERSION = 7
+CLI_INSTRUCTIONS_VERSION = 8
 
 
 @contextlib.contextmanager
@@ -284,9 +284,11 @@ async def _run_worker(
     on_tool=None,
     tracker=None,
     key: Optional[str] = None,
+    session_id: Optional[str] = None,
+    on_session=None,
 ) -> WorkerRun:
-    """One sub-agent: a fresh CLI session (never resumed) that answers exactly
-    one task. Errors are returned, not raised — the supervisor turns them into
+    """Run a worker turn, optionally resuming its native session after an update.
+    Errors are returned, not raised — the supervisor turns them into
     a task result so the other workers keep going.
 
     `on_text` receives the worker's narration as it streams, so its card can
@@ -299,9 +301,11 @@ async def _run_worker(
     working even while the gate sees nothing."""
     run = WorkerRun(adapter=adapter)
     try:
-        async for event in adapter.run_stream(prompt, session_id=None):
+        async for event in adapter.run_stream(prompt, session_id=session_id):
             if event.session_id:
                 run.session_id = event.session_id
+                if on_session is not None:
+                    on_session(event.session_id)
             if tracker is not None:
                 tracker.touch(key)
             # Reported once, usually on the first frame; kept so the task can
@@ -366,7 +370,9 @@ async def _work_the_task(
     cooldowns = shared_cooldowns()
     for attempt in range(verification.max_retries() + 1):
         for index, route in enumerate(routes):
-            adapter = worker_factory(route.agent, route.model, route.effort, task.scope, cwd)
+            for_task = getattr(worker_factory, "for_task", None)
+            arguments = (route.agent, route.model, route.effort, task.scope, cwd)
+            adapter = for_task(task.id, *arguments) if for_task is not None else worker_factory(*arguments)
             attribute(adapter, task.id)
             if tracker is not None:
                 tracker.start(task.id)
@@ -1056,6 +1062,9 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 pool, embedding_model, state["prompt"], limit=3
             )
             augmented_prompt = _build_augmented_prompt(state["prompt"], matches)
+
+    if configurable.get("project_context"):
+        augmented_prompt = configurable["project_context"] + "\n\n" + augmented_prompt
 
     # --- Planner-Worker (roadmap stage 5) --------------------------------
     # A worker needs its *own* adapter: the per-connection ones hold a single
@@ -1765,6 +1774,8 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 meta={
                     "client_id": configurable.get("client_id"),
                     "internal_turn": bool(configurable.get("internal_turn")),
+                    **({"runtime_id": configurable["initial_worker"]["runtime_id"]}
+                       if (configurable.get("initial_worker") or {}).get("runtime_id") else {}),
                     **({"context_checkpoint": {
                         "through": conversation.through, "summary": conversation.summary,
                     }} if conversation.through > conversation.checkpoint_through else {}),

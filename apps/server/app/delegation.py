@@ -52,7 +52,11 @@ class DelegationManager:
     def __init__(self, active: set[asyncio.Task], wait_seconds: float | None = None):
         self.active = active
         self.wait_seconds = default_wait_seconds() if wait_seconds is None else wait_seconds
-        self.semaphore = asyncio.Semaphore(max_concurrency())
+        self.capacity = max_concurrency()
+        self.condition = asyncio.Condition()
+        self.waiting: dict[str, int] = {}
+        self.priorities: dict[str, int] = {}
+        self.running = 0
         self.by_id: dict[str, asyncio.Task] = {}
         self.by_request: dict[tuple[int, str, str, str, str, str, str], str] = {}
         self.on_complete: Optional[Callable[[str, dict], Awaitable[None]]] = None
@@ -61,6 +65,7 @@ class DelegationManager:
         self, generation: int, title: str, prompt: str,
         spawn: Callable[[], Awaitable[dict]], task_id: str = "",
         name: str = "", branch_name: str = "", tier: str = "", verify: str = "",
+        *, new_task_id: str = "", needs: tuple[str, ...] = (), priority: int = 0,
     ) -> dict:
         if task_id:
             task = self.by_id.get(task_id)
@@ -68,12 +73,36 @@ class DelegationManager:
                 return {"status": "error", "error": "알 수 없는 하위 작업 ID입니다."}
         else:
             key = (generation, title, prompt, name, branch_name, tier, verify)
-            task_id = self.by_request.get(key) or uuid.uuid4().hex
+            task_id = self.by_request.get(key) or new_task_id or uuid.uuid4().hex
             task = self.by_id.get(task_id)
             if task is None:
+                self.priorities[task_id] = priority
                 async def run_limited():
-                    async with self.semaphore:
+                    acquired = False
+                    try:
+                        for need in needs:
+                            dependency = self.by_id.get(need)
+                            if dependency is None:
+                                raise ValueError(f"알 수 없는 선행 작업: {need}")
+                            result = await asyncio.shield(dependency)
+                            if result.get("status") != "done":
+                                raise ValueError(f"선행 작업 실패: {need}")
+                        async with self.condition:
+                            self.waiting[task_id] = self.priorities[task_id]
+                            await self.condition.wait_for(lambda: (
+                                self.running < self.capacity and
+                                task_id == min(self.waiting, key=self.waiting.get)
+                            ))
+                            self.waiting.pop(task_id)
+                            self.running += 1
+                            acquired = True
                         return await spawn()
+                    finally:
+                        async with self.condition:
+                            self.waiting.pop(task_id, None)
+                            if acquired:
+                                self.running -= 1
+                            self.condition.notify_all()
                 task = asyncio.create_task(run_limited(), name=f"delegate:{task_id}")
                 self.by_request[key] = task_id
                 self.by_id[task_id] = task
@@ -106,6 +135,14 @@ class DelegationManager:
         return {**result, "task_id": task_id}
 
 
+    async def prioritize(self, task_id: str, priority: int) -> None:
+        async with self.condition:
+            self.priorities[task_id] = priority
+            if task_id in self.waiting:
+                self.waiting[task_id] = priority
+            self.condition.notify_all()
+
+
 async def run_routed_task(
     title: str,
     prompt: str,
@@ -131,17 +168,65 @@ async def run_routed_task(
     parent_model: Optional[str] = None,
     parent_effort: Optional[str] = None,
     verify: str = "",
+    task_id: str = "",
+    control=None,
+    project_context: str = "",
+    upstream: tuple[dict, ...] = (),
 ) -> dict:
-    agent_id = f"routed:{uuid.uuid4().hex[:12]}"
+    agent_id = f"routed:{task_id or uuid.uuid4().hex[:12]}"
     original_prompt = prompt
+    context_snapshot = project_context() if callable(project_context) else project_context
+    if context_snapshot:
+        prompt = f"{context_snapshot}\n\n[YOUR TASK]\n{prompt}"
+
+    def current_verifier():
+        return verify() if callable(verify) else verify
 
     async def run_checked(routes, task, instruction, cwd, **kwargs):
-        result = None
-        for attempt in range(verification.max_retries() + 1):
-            result = await _run_ladder(routes, task, instruction, cwd, **kwargs)
-            if result["status"] != "done" or not verify:
+        attempt = 0
+        applied_revision = 0
+        resume = None
+        while True:
+            revision = control.revision if control is not None else 1
+            if control is not None:
+                control.changed.clear()
+                if control.instruction and applied_revision != revision:
+                    instruction = (
+                        f"[REVISED REQUIREMENTS v{revision}]\n{control.instruction}\n"
+                        "Inspect the existing branch and preserve completed work. "
+                        "Continue only the remaining work for these requirements.\n"
+                        + (project_context() if callable(project_context) else project_context)
+                    )
+            applied_revision = revision
+            task["revision"] = revision
+            worker = asyncio.create_task(_run_ladder(routes, task, instruction, cwd, resume=resume, **kwargs))
+            changed = asyncio.create_task(control.changed.wait()) if control is not None else None
+            try:
+                if changed is not None:
+                    await asyncio.wait((worker, changed), return_when=asyncio.FIRST_COMPLETED)
+                    if control.revision != revision:
+                        worker.cancel()
+                        await asyncio.gather(worker, return_exceptions=True)
+                        resume = (task.get("agent"), task.get("model"), task.get("session_id"))
+                        attempt = 0
+                        continue
+                result = await worker
+            finally:
+                if changed is not None:
+                    changed.cancel()
+                    await asyncio.gather(changed, return_exceptions=True)
+                if not worker.done():
+                    worker.cancel()
+                    await asyncio.gather(worker, return_exceptions=True)
+            if control is not None:
+                result["revision"] = task["revision"] = revision
+            command = current_verifier()
+            if result["status"] != "done" or not command:
                 return result
-            check = await verification.verify(verify, cwd)
+            check = await verification.verify(command, cwd)
+            if control is not None and control.revision != revision:
+                attempt = 0
+                continue
             evidence = {key: mask_secrets(value, secrets or []) if isinstance(value, str) else value
                         for key, value in check.as_dict().items()}
             task["verification"] = result["verification"] = evidence
@@ -151,8 +236,9 @@ async def run_routed_task(
                 result.update(status="error", error=evidence["reason"] or evidence["output"] or "검증 실패")
                 task.update(status="error", error=result["error"])
                 return result
-            instruction = verification.retry_prompt(prompt, check)
-        return result
+            attempt += 1
+            resume = (task.get("agent"), task.get("model"), task.get("session_id"))
+            instruction = verification.retry_prompt(instruction, check)
 
     # A delegated worker has no plan, so it has no plan-level context — but the
     # workspace's own notes are about the repository, not about one turn, and
@@ -177,7 +263,8 @@ async def run_routed_task(
     task = {"id": f"native:{agent_id}", "title": title, "agent": selected.agent,
             "model": selected.model, "tier": selected.tier, "status": "running", "output": "",
             "prompt": mask_secrets(original_prompt, secrets or []),
-            "tools": [], "blocks": [], "turn_client_id": origin_client_id}
+            "tools": [], "blocks": [], "turn_client_id": origin_client_id,
+            "runtime_id": agent_id}
     native_agents[agent_id] = task
 
     async def announce() -> None:
@@ -202,9 +289,20 @@ async def run_routed_task(
             await announce()
             return {"status": "error", "error": f"작업 브랜치를 만들지 못했습니다: {error}"}
         task.update(branch=branch.branch, workspace_id=branch.id, workspace_path=branch.path)
+        for dependency in upstream:
+            commit = dependency.get("commit")
+            if commit:
+                code, output = await worktrees.git(*worktrees.IDENTITY, "merge", "--no-edit", commit, cwd=branch.path)
+                if code:
+                    await worktrees.git("merge", "--abort", cwd=branch.path)
+                    result = {"status": "error", "error": f"선행 작업 병합 실패: {output[-2000:]}",
+                              "workspace_id": branch.id, "workspace_path": branch.path}
+                    task.update(status="error", error=result["error"])
+                    await announce()
+                    return result
         write_text(Path(branch.path) / ".ana" / "delegation-running.json", json.dumps({
             "origin": thread_id, "title": title,
-            "prompt": mask_secrets(original_prompt, secrets or []), "verify": verify,
+            "prompt": mask_secrets(original_prompt, secrets or []), "verify": current_verifier(),
         }, ensure_ascii=False))
         if branch_send is not None:
             await branch_send(branch.id, {"type": "prompt", "text": mask_secrets(original_prompt, secrets or []), "agent": selected.agent})
@@ -290,7 +388,7 @@ async def run_routed_task(
 
 async def _run_ladder(
     routes, task: dict, prompt: str, cwd: str, *, worker_factory, usage_tracker,
-    announce, secrets, activity, agent_id: str, cooldowns,
+    announce, secrets, activity, agent_id: str, cooldowns, resume=None,
 ) -> dict:
     """Runs one delegated task down the worker ladder, in `cwd`.
 
@@ -306,7 +404,9 @@ async def _run_ladder(
         base_head = await _head(cwd)
         run = None
         try:
-            adapter = worker_factory(route.agent, route.model, route.effort, Scope(), cwd)
+            for_task = getattr(worker_factory, "for_task", None)
+            arguments = (route.agent, route.model, route.effort, Scope(), cwd)
+            adapter = for_task(agent_id, *arguments) if for_task is not None else worker_factory(*arguments)
             attribute(adapter, agent_id)
             if activity is not None:
                 activity.start(agent_id)
@@ -339,6 +439,8 @@ async def _run_ladder(
                     on_tool=report_tool,
                     tracker=activity,
                     key=agent_id,
+                    session_id=(resume[2] if resume and resume[:2] == (route.agent, route.model) else None),
+                    on_session=lambda session_id: task.update(session_id=session_id),
                 ),
                 tracker=activity,
                 key=agent_id,

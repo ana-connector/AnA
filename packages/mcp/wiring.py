@@ -88,7 +88,10 @@ def resolve_for_role(
     token = (env or {}).get("ANA_GATE_TOKEN")
     if token:
         servers = [
-            replace(server, env={**server.env, "ANA_GATE_TOKEN": token})
+            replace(server, env={**server.env, **{
+                key: value for key, value in (env or {}).items()
+                if key in ("ANA_GATE_TOKEN", "ANA_GATE_URL", "ANA_GATE_ROLE", "ANA_GATE_AGENT_ID")
+            }})
             if server.name in {"ask", "delegate"} else server
             for server in servers
         ]

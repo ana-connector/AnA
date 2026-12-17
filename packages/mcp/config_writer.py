@@ -39,8 +39,10 @@ def write_claude_mcp_config(
     }
     directory = Path(state_dir) / CONFIG_DIRNAME
     directory.mkdir(parents=True, exist_ok=True)
-    token = next((s.env.get("ANA_GATE_TOKEN") for s in servers if s.name == "ask"), None)
-    suffix = f".{hashlib.sha256(token.encode()).hexdigest()}" if token else ""
+    ask = next((s for s in servers if s.name == "ask"), None)
+    token = ask.env.get("ANA_GATE_TOKEN") if ask else None
+    identity = token + ask.env.get("ANA_GATE_AGENT_ID", "") if token else ""
+    suffix = f".{hashlib.sha256(identity.encode()).hexdigest()}" if identity else ""
     return atomic.write_text(
         directory / f"claude.{role}{suffix}.json", json.dumps(payload, indent=2)
     )

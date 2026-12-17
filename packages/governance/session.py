@@ -122,6 +122,7 @@ class GateSession:
     # Bound by the WebSocket runner: a routed worker launched on demand by the
     # lead's delegate MCP tool, using the current worker ladder.
     delegate_worker: Optional[Callable[..., Awaitable[dict]]] = None
+    project: object = None
     turn_generation: int = 0
     reporting_delegations: bool = False
     # Delegate MCP requests run as separate HTTP tasks from the lead turn.

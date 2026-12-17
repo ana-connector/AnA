@@ -345,3 +345,42 @@ async def test_delete_after_merge_removes_checkout_and_branch(repo):
 
     assert not Path(checkout.path).exists()
     assert "ana/branch/auth" not in _git("branch", "--list", cwd=repo)
+
+
+async def test_failed_combined_verification_keeps_project_unchanged(repo, monkeypatch):
+    from packages.orchestrator import verification
+    from unittest.mock import AsyncMock
+    checkout = await branches.create(str(repo), "verified")
+    (Path(checkout.path) / "feature.txt").write_text("worker")
+    (repo / "new-main.txt").write_text("latest main")
+    _git("add", "new-main.txt", cwd=repo)
+    _git("commit", "-m", "new main", cwd=repo)
+    before = _git("rev-parse", "HEAD", cwd=repo)
+    checked = AsyncMock(return_value=verification.VerificationResult(True, False, output="integration failed"))
+    monkeypatch.setattr(verification, "verify", checked)
+    result = await branches.merge_into_project(checkout, "integrate", verify_commands=("pytest",))
+    assert result.status == "failed"
+    assert _git("rev-parse", "HEAD", cwd=repo) == before
+    assert not (repo / "feature.txt").exists()
+    assert (Path(checkout.path) / "new-main.txt").read_text() == "latest main"
+    checked.assert_awaited_once_with("pytest", checkout.path)
+
+
+async def test_combined_verification_precedes_successful_integration(repo, monkeypatch):
+    from packages.orchestrator import verification
+    checkout = await branches.create(str(repo), "verified")
+    (Path(checkout.path) / "feature.txt").write_text("worker")
+    (repo / "new-main.txt").write_text("latest main")
+    _git("add", "new-main.txt", cwd=repo)
+    _git("commit", "-m", "new main", cwd=repo)
+
+    async def check(command, cwd):
+        assert (Path(cwd) / "feature.txt").read_text() == "worker"
+        assert (Path(cwd) / "new-main.txt").read_text() == "latest main"
+        assert not (repo / "feature.txt").exists()
+        return verification.VerificationResult(True, True, command=command)
+
+    monkeypatch.setattr(verification, "verify", check)
+    result = await branches.merge_into_project(checkout, "integrate", verify_commands=("pytest",))
+    assert result.status == "merged"
+    assert (repo / "feature.txt").read_text() == "worker"

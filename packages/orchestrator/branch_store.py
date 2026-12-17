@@ -166,13 +166,14 @@ async def _branch_and_project(
 
 
 async def merge_branch(
-    pool: AsyncConnectionPool, branch_id: str, *, commit_project: bool = False
+    pool: AsyncConnectionPool, branch_id: str, *, commit_project: bool = False,
+    verify_commands: tuple[str, ...] = (),
 ) -> MergeOutcome:
     branch, project = await _branch_and_project(pool, branch_id)
     return await branches.merge_into_project(
         checkout_for(project, branch),
         f"ANA: 「{branch.name}」 브랜치 작업",
-        commit_project=commit_project,
+        commit_project=commit_project, verify_commands=verify_commands,
     )
 
 
@@ -186,6 +187,7 @@ async def prepare_delegated_branch(
 
 async def finish_delegated_branch(
     pool: AsyncConnectionPool, branch_id: str, title: str, *, commit_project: bool = False,
+    verify_commands: tuple[str, ...] = (),
 ) -> MergeOutcome:
     """Merge on the lead's explicit request, then retire the branch and keep its turns."""
     branch, project = await _branch_and_project(pool, branch_id)
@@ -195,6 +197,7 @@ async def finish_delegated_branch(
         return prepared
     outcome = await branches.merge_into_project(
         checkout, f"ANA delegate: {title}", commit_project=commit_project,
+        verify_commands=verify_commands,
     )
     outcome = replace(outcome, commit=prepared.commit)
     if outcome.status not in ("merged", "empty"):

@@ -48,7 +48,7 @@ async def test_secret_addition_and_removal_hot_swap_an_existing_runner(monkeypat
     monkeypatch.setattr(websocket, "build_transcript", lambda: None)
     graph = FakeGraph()
     state = SimpleNamespace(
-        gate_registry=GateRegistry(), pool=object(), secret_cipher=object(),
+        gate_registry=GateRegistry(), pool=None, secret_cipher=object(),
         graph=graph, tracer=None, usage_tracker=None, embedding_model=None,
     )
     runner = await websocket._build_runner(

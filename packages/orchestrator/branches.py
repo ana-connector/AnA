@@ -287,7 +287,8 @@ async def create(
 
 
 async def merge_into_project(
-    checkout: BranchCheckout, message: str, *, commit_project: bool = False
+    checkout: BranchCheckout, message: str, *, commit_project: bool = False,
+    verify_commands: tuple[str, ...] = (),
 ) -> MergeOutcome:
     """Brings the branch's work into the project checkout.
 
@@ -346,6 +347,27 @@ async def merge_into_project(
                     return MergeOutcome(status="dirty", detail=output[-2000:])
 
             await worktrees.commit(_as_worktree(checkout), message)
+
+            if verify_commands:
+                from packages.orchestrator.verification import verify
+                code, project_head = await worktrees.git("rev-parse", "HEAD", cwd=checkout.project)
+                if code:
+                    return MergeOutcome(status="failed", detail=project_head)
+                code, output = await worktrees.git(
+                    *worktrees.IDENTITY, "merge", "--no-edit", project_head.strip(), cwd=checkout.path,
+                )
+                if code:
+                    conflicts = await conflicted_paths(checkout.path)
+                    return MergeOutcome(status="conflict" if conflicts else "failed", detail=output[-2000:], paths=conflicts)
+                code, tested_head = await worktrees.git("rev-parse", "HEAD", cwd=checkout.path)
+                for command in verify_commands:
+                    checked = await verify(command, checkout.path)
+                    if not checked.ran or not checked.passed:
+                        return MergeOutcome(status="failed", detail=f"통합 검증 실패: {checked.reason or checked.output}")
+                code, after_check = await worktrees.git("rev-parse", "HEAD", cwd=checkout.path)
+                dirty_code, dirty_after = await worktrees.git("status", "--porcelain", cwd=checkout.path)
+                if code or dirty_code or after_check != tested_head or dirty_after.strip():
+                    return MergeOutcome(status="failed", detail="통합 검증 중 코드가 변경되었습니다. 변경을 검토하고 다시 검증하세요.")
 
             code, output = await worktrees.git(
                 *worktrees.IDENTITY, "merge", "--no-edit", "--no-ff", checkout.branch,
