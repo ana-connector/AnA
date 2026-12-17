@@ -425,13 +425,22 @@ export async function createWorkspace(name: string, path?: string, cloneUrl?: st
   return (await response.json()) as { id: string; name: string; path: string; icon: string; reused?: boolean };
 }
 
+/** An offline, editable suggestion for the git branch field, or null when the
+ *  name cannot be turned into a faithful English one. */
+export async function fetchBranchNameSuggestion(name: string): Promise<string | null> {
+  const response = await fetch(`${apiBase()}/branch-name-suggestion?name=${encodeURIComponent(name)}`);
+  if (!response.ok) return null;
+  const body = (await response.json()) as { branch: string | null };
+  return body.branch;
+}
+
 /** A feature branch of `projectId`: its own checkout, lead agent and
  *  conversation. The server decides the folder, so there is no path to pass. */
 export async function createBranch(
   projectId: string,
   name: string,
   /** The git branch ("feat/abc"). Omitted, the server derives one from the
-   *  name — which for a name with no ASCII in it is a digest nobody reads. */
+   *  name only when that is faithful; otherwise it refuses and asks for one. */
   branch?: string,
   startRef?: string,
 ): Promise<WorkspaceSummary> {

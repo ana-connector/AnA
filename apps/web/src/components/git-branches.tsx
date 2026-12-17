@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { GitBranchPlusIcon } from "lucide-react";
-import { createBranch, fetchBranchCapability, type WorkspaceSummary } from "@/lib/api";
+import { createBranch, fetchBranchCapability, fetchBranchNameSuggestion, type WorkspaceSummary } from "@/lib/api";
 import { rememberWorkspace } from "@/hooks/use-workspaces";
 import { currentWorkspaceAccessKey, dev, devWrite, type CheckoutOptions } from "@/lib/development";
 import { publishWorkspaceChange } from "@/lib/workspace-changes";
@@ -20,6 +20,7 @@ export function CreateBranchDialog({ project, onClose }: {
   const [capability, setCapability] = useState<{ can_branch: boolean; reason: string } | null>(null);
   const [name, setName] = useState("");
   const [ref, setRef] = useState("");
+  const [refEdited, setRefEdited] = useState(false);
   const [startRef, setStartRef] = useState("");
   const [source, setSource] = useState("");
   const [mode, setMode] = useState<"new" | "branch" | "worktree" | "pull">("new");
@@ -39,8 +40,19 @@ export function CreateBranchDialog({ project, onClose }: {
     return () => { active = false; };
   }, [project.id]);
 
+  useEffect(() => {
+    if (mode !== "new" || refEdited) return;
+    const text = name.trim();
+    let active = true;
+    const timer = setTimeout(() => {
+      if (!text) { setRef(""); return; }
+      void fetchBranchNameSuggestion(text).then((suggestion) => { if (active) setRef(suggestion ?? ""); }).catch(() => {});
+    }, 300);
+    return () => { active = false; clearTimeout(timer); };
+  }, [name, mode, refEdited]);
+
   const allowed = mode === "new"
-    ? Boolean(name.trim() && (capability?.can_branch || (startRef.trim() && options?.branch)))
+    ? Boolean(name.trim() && ref.trim() && (capability?.can_branch || (startRef.trim() && options?.branch)))
     : Boolean(source.trim());
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -86,9 +98,12 @@ export function CreateBranchDialog({ project, onClose }: {
               onChange={(event) => setName(event.target.value)} disabled={adding} />
           </Field>
           {mode === "new" && <Field>
-            <FieldLabel htmlFor="new-branch-ref">Git 브랜치명 <span className="text-muted-foreground">(선택)</span></FieldLabel>
-            <Input id="new-branch-ref" value={ref} placeholder="예) feat/login" className="font-mono"
-              onChange={(event) => setRef(event.target.value)} disabled={adding} spellCheck={false} />
+            <FieldLabel htmlFor="new-branch-ref">Git 브랜치명 <span className="text-muted-foreground">(제안값, 수정 가능)</span></FieldLabel>
+            <Input id="new-branch-ref" value={ref} placeholder="예) feat/login-screen-improve" className="font-mono" required maxLength={60}
+              pattern="(feat|fix|docs|refactor|test|chore|hotfix|release)/[a-z0-9]+(-[a-z0-9]+)*"
+              title="예: feat/login-screen-improve — 소문자 영문·숫자와 하이픈으로 입력하세요."
+              onChange={(event) => { setRef(event.target.value); setRefEdited(true); }} disabled={adding} spellCheck={false} />
+            <p className="text-xs text-muted-foreground">type/영문-소문자-하이픈 형식 (feat, fix, docs, refactor, test, chore, hotfix, release). 자동 제안이 없으면 직접 입력하세요.</p>
           </Field>}
           {mode === "new" && <Field>
             <FieldLabel htmlFor="new-branch-base">기준 브랜치 또는 커밋</FieldLabel>

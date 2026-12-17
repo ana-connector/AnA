@@ -4,6 +4,8 @@ import os
 import sys
 import urllib.request
 
+from packages.orchestrator.branch_names import conventional_problem
+
 TOOL_NAME = "run_task"
 TOOL = {
     "name": TOOL_NAME,
@@ -21,7 +23,7 @@ TOOL = {
             "title": {"type": "string", "description": "Short task title in Korean"},
             "prompt": {"type": "string", "description": "Self-contained worker instruction"},
             "name": {"type": "string", "description": "Optional human-readable name for the persistent task branch; defaults to title"},
-            "branch": {"type": "string", "description": "Optional exact Git branch name in the type/kebab-case convention, e.g. feat/config-ui-improve or fix/docs-bugs (types: feat, fix, docs, refactor, test, chore, hotfix, release). Git validates it and an existing name is rejected. Left out, ANA derives one from the title"},
+            "branch": {"type": "string", "description": "Required for a new task (not when resuming with workspace_id or task_id). The exact Git branch name you choose from the request, in type/kebab-case with meaningful English words, e.g. feat/config-ui-improve or fix/docs-bugs (types: feat, fix, docs, refactor, test, chore, hotfix, release; lowercase a-z0-9 and hyphens, one slash, at most 60 chars). An invalid name is rejected before any work starts, and an existing name is rejected"},
             "verify": {"type": "string", "description": "Executable acceptance check, run by ANA before completion"},
             "tier": {"type": "string", "description": "Optional exact configured routing tier name for this task"},
             "task_id": {"type": "string", "description": "ID returned while running; resumes waiting for that same task"},
@@ -104,6 +106,12 @@ def _call(arguments: dict) -> dict:
     tier = str(arguments.get("tier") or "").strip()
     if not task_id and (not title or not prompt):
         return {"content": [{"type": "text", "text": "title and prompt, or task_id, are required"}], "isError": True}
+    if not task_id and not str(arguments.get("workspace_id") or "").strip():
+        problem = conventional_problem(branch)
+        if problem:
+            return {"content": [{"type": "text", "text": (
+                "branch is required for a new task and was not accepted; nothing was started. "
+                f"Call run_task again with a correct branch. {problem}")}], "isError": True}
     request = urllib.request.Request(
         (os.environ.get("ANA_GATE_URL") or "http://127.0.0.1:8000").rstrip("/")
         + "/gate/delegate",

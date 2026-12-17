@@ -30,6 +30,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from packages.orchestrator.branch_names import conventional_problem
+
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_NAME = "ana-branch"
 SERVER_VERSION = "1.0.0"
@@ -83,12 +85,12 @@ TOOLS = [
                         "The git branch name in the type/kebab-case convention, "
                         "e.g. \"feat/config-ui-improve\" or \"fix/docs-bugs\" "
                         "(types: feat, fix, docs, refactor, test, chore, hotfix, "
-                        "release). Follow the repository's existing convention. "
-                        "Left out, ANA derives one from the label."
+                        "release), meaningful English words describing the work. "
+                        "Required; an invalid name is refused with the format."
                     ),
                 },
             },
-            "required": ["name"],
+            "required": ["name", "branch"],
         },
     },
     {
@@ -263,9 +265,12 @@ def _call_tool(name: str, arguments: dict) -> dict:
             if not label:
                 return _error("name is required.")
             git_name = str(arguments.get("branch") or "").strip()
+            problem = conventional_problem(git_name)
+            if problem:
+                return _error(f"branch is required and was not accepted; nothing was created. {problem}")
             created = _request(
                 "POST", "/gate/branches",
-                {"name": label, "branch": git_name or None},
+                {"name": label, "branch": git_name},
             )
             return _text(
                 f"Created branch \"{created['name']}\" (id {created['id']}, git "

@@ -150,6 +150,8 @@ from packages.mcp.wiring import (
 )
 from packages.skills.catalog import with_catalog
 from packages.governance.workspace import session_workspace, workspace_root
+from packages.orchestrator.branch_names import conventional_problem
+from packages.orchestrator.branches import BranchError
 from packages.orchestrator.containers import (
     ContainerSpec,
     containers_enabled,
@@ -1544,6 +1546,11 @@ async def _build_runner(
     delegations.on_complete = report_delegation
 
     async def create_task_branch(name: str, branch_name: str = "", hint: str = ""):
+        # Planner and tool delegation both validate before creating a checkout.
+        # Resuming existing workspaces bypasses this callback.
+        problem = conventional_problem(branch_name)
+        if problem:
+            raise BranchError(problem)
         from packages.orchestrator.branch_store import create_branch
         branch = await create_branch(
             app.state.pool, project_id=thread_id, name=name,
@@ -1587,6 +1594,12 @@ async def _build_runner(
         if task_id:
             return await delegations.request(gate_session.turn_generation, title, prompt,
                                              lambda: None, task_id)
+        if not workspace_id:
+            problem = conventional_problem(branch_name)
+            if problem:
+                return {"status": "error", "error": (
+                    "새 작업에는 요청 내용을 이해하고 지은 Git 브랜치 이름(branch)이 필요하다. "
+                    f"작업을 시작하지 않았다. 다시 run_task를 호출하라. {problem}")}
         goal_id = goal_id or coordinator.current_goal
         request_prompt = prompt + "\n[ASSIGNMENT] " + json.dumps({
             "goal_id": goal_id, "workspace_id": workspace_id, "needs": needs or [],

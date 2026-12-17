@@ -12,8 +12,8 @@ from typing import Optional
 from psycopg_pool import AsyncConnectionPool
 
 from packages.orchestrator import branches, worktrees
-from packages.orchestrator.branch_names import branch_name_for
-from packages.orchestrator.branches import BranchCheckout, BranchError, MergeOutcome
+from packages.orchestrator.branch_names import suggest_branch_name
+from packages.orchestrator.branches import NAME_REQUIRED, BranchCheckout, BranchError, MergeOutcome
 from packages.orchestrator.workspaces import (
     BRANCH_ID_SEPARATOR,
     Workspace,
@@ -58,8 +58,9 @@ async def create_branch(
 
     `name` is the label people read ("add some Feature"); `branch` is the git
     branch ("feat/abc"). Left out, a conventional `<type>/<topic>` name is
-    derived from the label, falling back to `hint` (the task prompt) when the
-    label has nothing readable in it."""
+    derived from the label (or `hint`, the task prompt) only when that can be
+    done faithfully; otherwise the call is refused and asks for a name, rather
+    than creating a meaningless one."""
     if not name.strip():
         raise BranchError("브랜치 이름이 필요하다.")
     project = await get_workspace(pool, project_id)
@@ -76,9 +77,13 @@ async def create_branch(
     if project.parent_id is not None and not allow_nested:
         raise BranchError("브랜치 아래에는 브랜치를 만들 수 없다. 한 단계까지다.")
 
+    explicit = (branch or "").strip() or None
+    generated = "" if explicit else suggest_branch_name(name, hint) or ""
+    if not explicit and not generated:
+        raise BranchError(NAME_REQUIRED)
     slug, checkout = await _create_checkout(
-        project.path, branches.slug_for(name), branch_name=(branch or "").strip() or None,
-        generated_name=branch_name_for(name, hint),
+        project.path, branches.slug_for(name), branch_name=explicit,
+        generated_name=generated,
         allow_dirty=allow_dirty or bool(start_ref), start_ref=start_ref,
         auto_commit=auto_commit,
     )

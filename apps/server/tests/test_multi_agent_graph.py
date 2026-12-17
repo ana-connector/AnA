@@ -534,8 +534,8 @@ async def test_planned_worker_leaves_a_commit_for_the_lead_to_merge(db_pool, tmp
     prepared = []
     released = []
 
-    async def open_branch(title):
-        return await create_branch(db_pool, project_id=project.id, name=title)
+    async def open_branch(title, branch_name="", hint=""):
+        return await create_branch(db_pool, project_id=project.id, name=title, branch=branch_name or None, hint=hint)
 
     async def prepare(branch, title, _record):
         outcome = await prepare_delegated_branch(db_pool, branch.id, title)
@@ -946,8 +946,8 @@ async def test_dependent_worker_sees_predecessor_commit(db_pool, tmp_path):
     ])
     started = []
 
-    async def open_branch(title):
-        return await create_branch(db_pool, project_id=project.id, name=title)
+    async def open_branch(title, branch_name="", hint=""):
+        return await create_branch(db_pool, project_id=project.id, name=title, branch=branch_name or None, hint=hint)
 
     async def prepare(branch, title, record):
         result = await prepare_delegated_branch(db_pool, branch.id, title)

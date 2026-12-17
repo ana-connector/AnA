@@ -233,9 +233,11 @@ id space, so it gets a lead agent, a conversation, a system prompt, an icon,
 the archive and the gate's confinement the same way a workspace does.
 
 - The checkout is a git worktree at `<project>/.ana/branches/<name>`, on a
-  conventional branch such as `feat/config-ui-improve` or `fix/docs-bugs`: an
-  explicit name is used as given, otherwise `<type>/<kebab-case>` is derived from
-  the title and a clashing name gets `-2`. Existing `ana/branch/*` branches keep
+  conventional branch such as `feat/config-ui-improve` or `fix/docs-bugs`: the
+  name is always `<type>/<kebab-case>`. For delegated tasks the lead, which has
+  understood the request, must supply it: a missing or malformed name is refused
+  before anything starts, with the exact format so the lead retries. An explicit
+  name that is taken is refused. Existing `ana/branch/*` branches keep
   working. The checkout stays available until the branch is removed.
 - The sidebar lists branches indented under their project. The project row
   *is* `main`: clicking it opens main's conversation, as it always has.
@@ -275,11 +277,14 @@ the archive and the gate's confinement the same way a workspace does.
   is how a project grows checkouts nobody asked for. Every adapter can be the
   lead, so it reaches claude, codex, cursor, kimi and opencode alike.
 - **A branch has two names**: the label people read ("add some Feature") and
-  the git branch ("feat/abc"). Leave the second out and it is derived from the
-  first, which for a label with no ASCII in it is a digest nobody can read, so
-  it is worth giving. A name git refuses comes back with the reason
-  (`git check-ref-format`), and a git name you chose yourself is refused when
-  it is taken rather than quietly turned into `-2`.
+  the git branch ("feat/abc"). Only
+  `<type>/<lowercase-english-hyphens>` is accepted (feat, fix, docs, refactor,
+  test, chore, hotfix, release). The UI prefills an editable offline suggestion;
+  a label it cannot render faithfully (an unknown Korean word, say) gets no
+  suggestion and a name is required, never `feat/work`. A malformed name or one
+  git refuses comes back with the reason (`git check-ref-format`), and a name
+  you chose yourself is refused when it is taken rather than quietly turned into
+  `-2`; only a suggestion-derived name gets a number on collision.
 - **The sidebar** folds each project into one compact header line (icon, name,
   branch count) and lists the base branch beneath it with a `primary` badge,
   then the feature branches. A branch row shows its two names and neither its

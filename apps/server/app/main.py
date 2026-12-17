@@ -85,6 +85,7 @@ from packages.orchestrator.settings import (
     write_routing,
     write_system_prompt,
 )
+from packages.orchestrator.branch_names import conventional_problem, suggest_branch_name
 from packages.orchestrator.branches import BranchError
 from packages.orchestrator.branch_store import (
     NoSuchBranch,
@@ -429,7 +430,8 @@ async def patch_workspace(request: Request, workspace_id: str, body: WorkspaceRe
 class BranchCreate(BaseModel):
     name: str
     # The git branch ("feat/abc"). Left out, a conventional `<type>/<topic>`
-    # name is derived from the name.
+    # name is derived from the name when that can be done faithfully;
+    # otherwise the request is refused and asks for one.
     branch: str | None = None
     start_ref: str = ""
     # An emoji or a small image as a data URL, as for a workspace.
@@ -447,6 +449,10 @@ class BranchMerge(BaseModel):
 async def add_branch(request: Request, project_id: str, body: BranchCreate) -> dict:
     """A feature branch of this project: its own checkout, its own lead agent,
     its own conversation."""
+    if (body.branch or "").strip():
+        problem = conventional_problem(body.branch.strip())
+        if problem:
+            raise HTTPException(status_code=422, detail=problem)
     try:
         branch = await create_branch(
             request.app.state.pool,
@@ -460,6 +466,14 @@ async def add_branch(request: Request, project_id: str, body: BranchCreate) -> d
         # repository, a name already taken, a project that is itself a branch.
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return branch.as_dict()
+
+
+@app.get("/branch-name-suggestion")
+async def branch_name_suggestion(name: str = "") -> dict:
+    """An offline, editable suggestion for the git branch field. `branch` is
+    null when the name cannot be rendered faithfully, and the form then asks
+    the user to type one."""
+    return {"branch": suggest_branch_name(name[:200])}
 
 
 @app.get("/workspaces/{workspace_id}/branch-capability")

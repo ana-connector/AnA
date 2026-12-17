@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Optional
 
 from packages.orchestrator import worktrees
-from packages.orchestrator.branch_names import branch_name_for
+from packages.orchestrator.branch_names import suggest_branch_name
 from packages.orchestrator.workspaces import slugify
 
 BRANCHES_DIRNAME = os.path.join(".ana", "branches")
@@ -53,6 +53,12 @@ BRANCHES_DIRNAME = os.path.join(".ana", "branches")
 # no longer use it; existing `ana/branch/*` rows are ordinary branches whose
 # name is stored on the row, so nothing needs to recognise the prefix.
 BRANCH_PREFIX = "ana/branch"
+
+
+NAME_REQUIRED = (
+    "읽을 수 있는 Git 브랜치 이름을 만들지 못했다. 요청 내용을 설명하는 "
+    "<type>/<kebab-case> 영어 이름을 직접 지정해야 한다 (예: feat/config-ui-improve, fix/docs-bugs)."
+)
 
 
 class BranchError(RuntimeError):
@@ -165,9 +171,9 @@ def slug_for(name: str) -> str:
 
 
 def _derived_name(slug: str) -> str:
-    """The branch for a checkout slug nobody named a branch for. A digest slug
-    (`branch-1a2b3c4d`) says nothing, so it is not carried into the name."""
-    return "feat/work" if re.fullmatch(r"branch-[0-9a-f]{8}", slug) else branch_name_for(slug.replace("-", " "))
+    """The branch for a checkout slug nobody named a branch for, or "" when the
+    slug says nothing (a digest slug like `branch-1a2b3c4d`)."""
+    return suggest_branch_name(slug.replace("-", " ")) or ""
 
 
 async def can_branch(project_path: str, *, allow_dirty: bool = False) -> str:
@@ -250,6 +256,8 @@ async def create(
 
     base = await worktrees.current_branch(project_path)
     branch = (branch_name or "").strip() or _derived_name(slug)
+    if not branch:
+        raise BranchError(NAME_REQUIRED)
     invalid = await valid_branch_name(project_path, branch)
     if invalid:
         raise BranchError(invalid)
