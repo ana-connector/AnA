@@ -1,13 +1,13 @@
 """Cost and token reporting to the client (graph result frames)."""
 from typing import AsyncIterator, Optional
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 
 from apps.server.app.graph import _tokens_from_usage, build_graph
 from packages.adapters.base import AdapterEvent, AgentAdapter
-from packages.orchestrator.timeline import TurnTimeline
+from packages.orchestrator.timeline import TurnTimeline, TurnTiming
 from packages.memory.rag import thread_history
 from packages.memory.embeddings import EmbeddingModel
 
@@ -100,6 +100,23 @@ async def _result_frame(graph, config, prompt="hello"):
         )
     ]
     return next(f for f in frames if f["type"] == "result")
+
+
+async def test_live_duration_matches_stored_turn(monkeypatch):
+    from apps.server.app import graph as graph_module
+    from packages.memory.conversation import ConversationContext
+
+    store = AsyncMock(return_value=1)
+    monkeypatch.setattr(graph_module, "_store_turn_or_log", store)
+    monkeypatch.setattr(graph_module, "load_conversation_context", AsyncMock(return_value=ConversationContext()))
+    monkeypatch.setattr(graph_module, "search_similar_turns", AsyncMock(return_value=[]))
+    config = _config(None, ClaudeLikeAdapter(), "stopwatch-test")
+    timing = TurnTiming()
+    config["configurable"]["turn_timing"] = timing
+
+    result = await _result_frame(build_graph(InMemorySaver()), config)
+
+    assert result["duration_ms"] == store.call_args.kwargs["meta"]["duration_ms"] == timing.duration_ms
 
 
 @pytest.mark.asyncio

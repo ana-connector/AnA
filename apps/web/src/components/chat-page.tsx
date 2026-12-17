@@ -157,21 +157,29 @@ export function BlockList({
   blocks,
   defaultToolsOpen,
   running,
+  startedAt,
+  durationMs,
   loadFullInput,
   loadRun,
 }: {
   blocks: MessageBlock[];
   defaultToolsOpen?: boolean;
   running?: boolean;
+  startedAt?: number;
+  durationMs?: number;
   /** Passed down to the tool card: a restored call carries only the
    *  label-sized part of its arguments until someone opens it. */
   loadFullInput?: (toolUseId: string) => Promise<Record<string, unknown> | null>;
   /** Fetches the calls of a run that history only summarized. */
   loadRun?: (run: ToolRun) => Promise<ToolEvent[]>;
 }) {
+  const grouped = groupBlocks(blocks);
+  // One stopwatch per reply: keep it on the latest work card even when the
+  // agent is thinking or writing after its last call.
+  const workIndex = grouped.findLastIndex((block) => block.kind === "tools" || block.kind === "tool_run");
   return (
     <>
-      {groupBlocks(blocks).map((block, index) =>
+      {grouped.map((block, index) =>
         block.kind === "tool_run" ? (
           <ToolCalls
             key={index}
@@ -180,6 +188,7 @@ export function BlockList({
             reasoning={block.reasoning}
             loadRun={loadRun}
             loadFullInput={loadFullInput}
+            durationMs={index === workIndex ? durationMs : undefined}
           />
         ) : block.kind === "tools" ? (
           <ToolCalls
@@ -187,11 +196,14 @@ export function BlockList({
             tools={block.tools}
             reasoning={block.reasoning}
             defaultOpen={defaultToolsOpen}
-            active={running && index === groupBlocks(blocks).length - 1}
+            active={running && index === workIndex}
+            toolActive={running && index === grouped.length - 1}
+            startedAt={startedAt}
+            durationMs={index === workIndex ? durationMs : undefined}
             loadFullInput={loadFullInput}
           />
         ) : block.kind === "reasoning" ? (
-          <Reasoning key={index} text={block.text} streaming={running && index === groupBlocks(blocks).length - 1} />
+          <Reasoning key={index} text={block.text} streaming={running && index === grouped.length - 1} />
         ) : block.kind === "notice" ? (
           // ANA talking about the turn, not an agent talking in it.
           <Marker key={index} variant="separator">
@@ -656,11 +668,7 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                                 render={
                                   <span className="tabular-nums">
                                     {clockTime(message.at)}
-                                    {(() => {
-                                      const asked = messages[index - 1];
-                                      if (asked?.role !== "user" || !asked.at) return "";
-                                      return ` · ${duration(message.at - asked.at)}`;
-                                    })()}
+                                    {message.durationMs != null && ` · ${duration(message.durationMs)}`}
                                   </span>
                                 }
                               />
@@ -687,7 +695,9 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                             blocks={
                               message.blocks ?? [{ kind: "text" as const, text: message.text }]
                             }
-                            running={streaming && index === messages.length - 1}
+                            running={streaming && index === messages.length - 1 && message.turnId == null && message.durationMs == null}
+                            startedAt={messages[index - 1]?.role === "user" ? messages[index - 1].at : undefined}
+                            durationMs={message.durationMs}
                           />
                         </div>
                         {message.plan && !tasksByPrompt.has(messagePrompts[index] ?? "") && (
@@ -738,9 +748,9 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
                         <span className="min-w-0 truncate">{task.title}</span>
                       </div>
                       {task.blocks?.length ? (
-                        <BlockList blocks={task.blocks} running={task.status === "running"} />
+                        <BlockList blocks={task.blocks} running={task.status === "running"} startedAt={task.startedAt} durationMs={task.duration_ms} />
                       ) : task.tools?.length ? (
-                        <ToolCalls tools={task.tools} active={task.status === "running"} />
+                        <ToolCalls tools={task.tools} active={task.status === "running"} startedAt={task.startedAt} durationMs={task.duration_ms} />
                       ) : (
                         <p className="text-sm text-muted-foreground">하위 에이전트가 작업을 준비하는 중…</p>
                       )}

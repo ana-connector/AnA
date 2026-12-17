@@ -7,6 +7,22 @@ the task card the browser already receives); the lead turn uses the class, which
 is handed around as `configurable["timeline"]`.
 """
 
+import time
+
+
+class TurnTiming:
+    """A replayable wall-clock start and a fixed monotonic work duration."""
+
+    def __init__(self) -> None:
+        self.started_at = time.time()
+        self._start = time.monotonic()
+        self.duration_ms: int | None = None
+
+    def finish(self) -> int:
+        if self.duration_ms is None:
+            self.duration_ms = round((time.monotonic() - self._start) * 1000)
+        return self.duration_ms
+
 
 def append_text(blocks: list[dict], text: str) -> None:
     """Appends narration, merging into the previous text block: a streamed reply

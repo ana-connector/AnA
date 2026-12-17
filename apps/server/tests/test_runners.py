@@ -332,8 +332,7 @@ async def test_frames_from_a_detached_turn_are_replayed_on_return():
 
     # The prompt comes back too: a client that never saw it would show the
     # streaming reply with nothing above it.
-    # started_at rides along so a client that reconnects shows when the prompt
-    # was sent rather than when it arrived.
+    # started_at rides along so reconnecting does not restart the stopwatch.
     assert {k: v for k, v in missed[0].items() if k not in ("started_at", "client_id")} == {
         "type": "prompt", "text": "long job", "agent": "claude",
     }
@@ -348,7 +347,7 @@ async def test_frames_from_a_detached_turn_are_replayed_on_return():
         await asyncio.sleep(0.01)
 
     # Live from here: the rest of the turn goes to the attached client.
-    assert any(frame.get("type") == "result" for frame in seen)
+    assert next(frame["duration_ms"] for frame in seen if frame["type"] == "result") >= 0
     # And the buffer is empty again, because from now on the turn is in the
     # database and history is what shows it.
     assert runner.buffer == []
@@ -379,7 +378,55 @@ async def test_the_buffer_is_bounded():
         await asyncio.sleep(0.01)
 
     assert len(runner.buffer) <= MAX_BUFFERED_FRAMES
+    assert runner.buffer[0]["type"] == "prompt"
+    assert runner.buffer[-1]["text"] == str(MAX_BUFFERED_FRAMES + 49)
     await runner.close()
+
+
+async def test_turn_timing_excludes_queue_and_freezes_on_cancel(monkeypatch):
+    from types import SimpleNamespace
+    from apps.server.app import runners
+    from packages.orchestrator import timeline
+
+    clock = SimpleNamespace(now=100.0)
+    fake_time = SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+    monkeypatch.setattr(runners, "time", fake_time)
+    monkeypatch.setattr(timeline, "time", fake_time)
+    first, second, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class QueuedGraph(FakeGraph):
+        async def astream(self, state, config=None, stream_mode=None):
+            if state["prompt"] == "first":
+                await first.wait()
+                yield dict(RESULT)
+            else:
+                second.set()
+                await asyncio.Event().wait()
+
+    runner = _runner(QueuedGraph([]))
+    seen = []
+
+    async def sink(frame):
+        seen.append(frame)
+        if frame["type"] == "cancelled":
+            cancelled.set()
+
+    runner.attach(sink)
+    try:
+        await runner.submit("first", "claude", False)
+        await asyncio.sleep(0)
+        await runner.submit("second", "claude", False)
+        assert runner.queue_frame()["items"][0]["started_at"] == 100
+        clock.now = 160
+        first.set()
+        await asyncio.wait_for(second.wait(), 1)
+        assert runner.attach(sink)[0]["started_at"] == 160
+        clock.now = 167.5
+        assert runner.cancel_current()
+        await asyncio.wait_for(cancelled.wait(), 1)
+        assert seen[-1]["duration_ms"] == 7500
+    finally:
+        await runner.close()
 
 
 @pytest.mark.asyncio
@@ -597,6 +644,7 @@ async def test_unexpected_turn_failure_does_not_strand_next_prompt():
         assert [frame["type"] for frame in seen if frame["type"] in {"error", "result"}] == [
             "error", "result"
         ]
+        assert next(frame["duration_ms"] for frame in seen if frame["type"] == "error") >= 0
         assert not runner.failed.is_set()
     finally:
         await runner.close()

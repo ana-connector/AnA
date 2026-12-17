@@ -181,12 +181,14 @@ async def test_persistent_branch_reports_success_and_preserves_files(tmp_path, m
 
 async def test_completed_worker_publishes_branch_progress_and_ready_commit(tmp_path, monkeypatch):
     from types import SimpleNamespace
+    from apps.server.app.websocket import branch_turn_content
 
     _routing(tmp_path, monkeypatch)
     checkout = tmp_path / "branch"
     checkout.mkdir()
     branch = SimpleNamespace(id="project--task", branch="ana/branch/task", path=str(checkout))
     branch_frames = []
+    stored = []
 
     async def publish(branch_id, frame):
         branch_frames.append((branch_id, frame))
@@ -194,12 +196,15 @@ async def test_completed_worker_publishes_branch_progress_and_ready_commit(tmp_p
     async def prepare(*args):
         return {"status": "ready", "commit": "abc123"}
 
+    async def save(_branch, instruction, output, task):
+        stored.append(branch_turn_content(instruction, output, task, [])[2])
+
     result = await run_routed_task(
         "task", "prompt", worker_factory=lambda *args: FakeWorker("done"),
         workspace_dir=str(tmp_path), usage_tracker=FakeUsage(), native_agents={},
         send=lambda frame: asyncio.sleep(0),
         create_task_branch=lambda title: asyncio.sleep(0, result=branch),
-        save_branch_turn=lambda *args: asyncio.sleep(0),
+        save_branch_turn=save,
         prepare_task_branch=prepare, branch_send=publish,
     )
     assert result["status"] == "done"
@@ -207,6 +212,8 @@ async def test_completed_worker_publishes_branch_progress_and_ready_commit(tmp_p
     assert [frame["type"] for _, frame in branch_frames][0] == "prompt"
     assert [frame["type"] for _, frame in branch_frames][-1] == "result"
     assert all(branch_id == branch.id for branch_id, _ in branch_frames)
+    assert branch_frames[0][1]["started_at"] > 0
+    assert branch_frames[-1][1]["duration_ms"] == stored[0]["duration_ms"]
 
 
 async def test_persistent_branch_uses_explicit_names_and_saves_original_request(tmp_path, monkeypatch):

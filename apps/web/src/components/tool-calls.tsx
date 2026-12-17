@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -53,6 +53,9 @@ export function ToolCalls({
   loadFullInput,
   loadRun,
   active = false,
+  toolActive = active,
+  startedAt,
+  durationMs,
   reasoning,
 }: {
   tools: ToolEvent[];
@@ -70,6 +73,9 @@ export function ToolCalls({
   /** Fetches the calls of a restored run, in the order they ran. */
   loadRun?: (run: ToolRun) => Promise<ToolEvent[]>;
   active?: boolean;
+  toolActive?: boolean;
+  startedAt?: number;
+  durationMs?: number;
   reasoning?: string;
 }) {
   const [selected, setSelected] = useState<ToolEvent | null>(null);
@@ -81,13 +87,8 @@ export function ToolCalls({
   const [loadingRows, setLoadingRows] = useState(false);
   const count = run?.count ?? tools.length;
   const [open, setOpen] = useState(defaultOpen ?? false);
-  const [observedStart] = useState(() => Date.now());
-  const [now, setNow] = useState(observedStart);
-  useEffect(() => {
-    if (!active) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
+  const elapsed = !active && typeof durationMs === "number" && Number.isFinite(durationMs) && durationMs >= 0
+    ? durationMs / 1000 : undefined;
 
   const rows = fetched ?? tools;
 
@@ -126,7 +127,7 @@ export function ToolCalls({
   return (
     <>
       <div className="flex min-w-0 flex-col" data-tool-active={active}>
-        {reasoning && <Reasoning text={reasoning} streaming={active} />}
+        {reasoning && <Reasoning text={reasoning} streaming={toolActive} />}
         <button
           type="button"
           onClick={toggle}
@@ -142,8 +143,9 @@ export function ToolCalls({
             doneLabel={`작업 ${count}회`}
             errorLabel={`작업 ${count}회 · 거부됨`}
             status={active ? "working" : denied > 0 ? "error" : "done"}
-            showTimer={active}
-            elapsed={Math.max(0, now - (tools[0]?.started_at_ms ?? observedStart)) / 1000}
+            showTimer={active ? startedAt != null : elapsed != null}
+            startedAt={startedAt}
+            elapsed={elapsed}
             cellSize={4}
             fontSize={14}
           />
@@ -160,7 +162,7 @@ export function ToolCalls({
             {rows.map((tool, index) => {
               const isDeny = tool.verdict === "deny";
               const summary = toolSummary(tool.tool_name, tool.input);
-              const running = active && index === rows.length - 1 && tool.ended_at_ms == null && tool.verdict !== "deny";
+              const running = toolActive && index === rows.length - 1 && tool.started_at_ms != null && tool.ended_at_ms == null && tool.verdict === "allow";
               const icon = summary.icon === "read" ? "file" : summary.icon === "tool" ? "terminal" : summary.icon;
               return (
                 <button

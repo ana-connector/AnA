@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import React, { useLayoutEffect, useRef, type CSSProperties } from 'react';
 
 import './LatticeLoader.css';
 
@@ -45,6 +45,7 @@ export interface LatticeLoaderProps {
   glowColor?: string;
   showTimer?: boolean;
   elapsed?: number;
+  startedAt?: number;
   className?: string;
   style?: CSSProperties;
 }
@@ -111,6 +112,7 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
   glowColor = '',
   showTimer = true,
   elapsed,
+  startedAt,
   className = '',
   style
 }) => {
@@ -121,11 +123,9 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
   const cycle = Math.round(pat.loop * d);
 
   const timerRef = useRef<HTMLSpanElement>(null);
+  const announcementRef = useRef<HTMLSpanElement>(null);
   const dsRef = useRef(0);
-  const markRef = useRef<'done' | 'error'>('done');
-  const mark = status === 'working' ? markRef.current : status;
-  markRef.current = mark;
-  const [announce, setAnnounce] = useState(`${label}, in progress`);
+  const mark = status === 'error' ? 'error' : 'done';
 
   const paint = (ds: number) => {
     dsRef.current = ds;
@@ -137,21 +137,24 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
       paint(Math.round(elapsed * 10));
       return undefined;
     }
-    if (status !== 'working') return undefined;
-    const startedAt = performance.now();
-    paint(0);
-    const id = setInterval(() => paint(Math.floor((performance.now() - startedAt) / 100)), 100);
+    if (status !== 'working' || !showTimer) return undefined;
+    const mountedAt = performance.now();
+    const tick = () => {
+      const ms = startedAt == null ? performance.now() - mountedAt : Date.now() - startedAt;
+      paint(Math.floor(Math.max(0, ms) / 100));
+    };
+    tick();
+    const id = setInterval(tick, 100);
     return () => clearInterval(id);
-  }, [status, elapsed]);
-
-  useEffect(() => {
-    if (status === 'working') setAnnounce(`${label}, in progress`);
-    else setAnnounce(`${status === 'done' ? doneLabel : errorLabel}${showTimer ? ` ${spoken(dsRef.current)}` : ''}`);
-  }, [status, label, doneLabel, errorLabel, showTimer]);
+  }, [status, elapsed, startedAt, showTimer]);
 
   useLayoutEffect(() => {
     if (showTimer) paint(dsRef.current);
-  }, [showTimer]);
+    if (announcementRef.current) {
+      announcementRef.current.textContent = status === 'working' ? `${label}, in progress`
+        : `${status === 'done' ? doneLabel : errorLabel}${showTimer ? ` ${spoken(dsRef.current)}` : ''}`;
+    }
+  }, [status, label, doneLabel, errorLabel, showTimer, elapsed]);
 
   return (
     <span
@@ -210,7 +213,7 @@ const LatticeLoader: React.FC<LatticeLoaderProps> = ({
           0.0s
         </span>
       ) : null}
-      <span className="lattice-loader__sr">{announce}</span>
+      <span ref={announcementRef} className="lattice-loader__sr" />
     </span>
   );
 };

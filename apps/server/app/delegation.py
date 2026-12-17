@@ -266,8 +266,12 @@ async def run_routed_task(
             "tools": [], "blocks": [], "turn_client_id": origin_client_id,
             "runtime_id": agent_id}
     native_agents[agent_id] = task
+    timing = None
 
     async def announce() -> None:
+        if timing is not None and timing.duration_ms is None and task["status"] != "running":
+            # A CLI rung can finish before verification or a retry does.
+            return
         frame = {"type": "subagent", "text": "", "session_id": None,
                     "is_error": task["status"] == "error",
                     "agent": task["agent"], "task": dict(task)}
@@ -304,9 +308,13 @@ async def run_routed_task(
             "origin": thread_id, "title": title,
             "prompt": mask_secrets(original_prompt, secrets or []), "verify": current_verifier(),
         }, ensure_ascii=False))
+        timing = timeline_blocks.TurnTiming()
+        task["started_at"] = timing.started_at
         if branch_send is not None:
-            await branch_send(branch.id, {"type": "prompt", "text": mask_secrets(original_prompt, secrets or []), "agent": selected.agent})
+            await branch_send(branch.id, {"type": "prompt", "text": mask_secrets(original_prompt, secrets or []),
+                                          "agent": selected.agent, "started_at": timing.started_at})
         await announce()
+        cancelled = False
         try:
             result = await run_checked(
                 routes, task, prompt, branch.path,
@@ -315,25 +323,27 @@ async def run_routed_task(
                 agent_id=agent_id, cooldowns=cooldowns,
             )
         except asyncio.CancelledError:
+            cancelled = True
             task.update(status="error", error="작업이 취소되었습니다.")
-            result = {"status": "error", "error": task["error"], "output": _text_so_far(task)}
-            with contextlib.suppress(Exception):
-                await announce()
-                if branch_send is not None:
-                    await branch_send(branch.id, {"type": "error", "text": task["error"],
-                                                  "is_error": True})
             raise
         except Exception as exc:
             error = mask_secrets(str(exc), secrets or [])
             task.update(status="error", error=error)
             result = {"status": "error", "error": error, "output": _text_so_far(task)}
         finally:
+            task["duration_ms"] = timing.finish()
             if save_branch_turn is not None:
                 try:
                     await save_branch_turn(branch, original_prompt,
                                            task.get("output") or _text_so_far(task), task)
                 except Exception as exc:
                     task["history_error"] = mask_secrets(str(exc), secrets or [])
+            if cancelled:
+                with contextlib.suppress(Exception):
+                    await announce()
+                    if branch_send is not None:
+                        await branch_send(branch.id, {"type": "cancelled", "text": "", "is_error": False,
+                                                      "duration_ms": task["duration_ms"]})
         prepared = {}
         if result["status"] == "done" and prepare_task_branch is not None:
             try:
@@ -353,7 +363,8 @@ async def run_routed_task(
         await announce()
         if branch_send is not None:
             await branch_send(branch.id, {"type": "result" if result["status"] == "done" else "error",
-                                          "text": result["output"], "is_error": result["status"] != "done"})
+                                          "text": result["output"], "is_error": result["status"] != "done",
+                                          "duration_ms": task["duration_ms"]})
         result["workspace_path"] = branch.path
         result["workspace_id"] = branch.id
         return result
@@ -365,12 +376,17 @@ async def run_routed_task(
         else None
     )
     cwd = tree.path if tree is not None else workspace_dir
-    result = await run_checked(
-        routes, task, prompt, cwd,
-        worker_factory=worker_factory, usage_tracker=usage_tracker,
-        announce=announce, secrets=secrets, activity=activity,
-        agent_id=agent_id, cooldowns=cooldowns,
-    )
+    timing = timeline_blocks.TurnTiming()
+    task["started_at"] = timing.started_at
+    try:
+        result = await run_checked(
+            routes, task, prompt, cwd,
+            worker_factory=worker_factory, usage_tracker=usage_tracker,
+            announce=announce, secrets=secrets, activity=activity,
+            agent_id=agent_id, cooldowns=cooldowns,
+        )
+    finally:
+        task["duration_ms"] = timing.finish()
     if tree is not None:
         prepared = {}
         if result["status"] == "done":
@@ -382,7 +398,7 @@ async def run_routed_task(
         notice = branches.task_branch_notice(tree.branch, "", prepared)
         result["output"] = f"{result.get('output') or ''}\n\n{notice}".strip()
         task["output"] = result["output"]
-        await announce()
+    await announce()
     return result
 
 
