@@ -46,17 +46,15 @@ export type Delegation = {
   attention: number;
 };
 
-/** One list out of the places delegation lives: the turn in flight, the plans
- *  finished replies kept, and the durable task records. Tasks of the latest
- *  prompt stay for review; older ones only while something is left to do
- *  (running, queued, blocked, or a merge to resolve). */
-export function buildDelegation({ live, finished, durable, latestPrompt }: {
+/** Join task status with the current sidebar branch list. Historical records
+ *  cannot keep a removed or merged branch in the island. */
+export function buildDelegation({ live, finished, durable, visibleWorkspaceIds }: {
   live: PlanTaskRef[];
   finished: PlanTaskRef[];
   durable: TaskState[];
-  latestPrompt?: string;
+  visibleWorkspaceIds: readonly string[];
 }): Delegation {
-  const group = latestPrompt ?? durable[0]?.client_id;
+  const visible = new Set(visibleWorkspaceIds);
   const liveIds = new Set(live.map((ref) => ref.task.id));
   const plans = new Map<string, PlanTaskRef>();
   for (const ref of [...finished, ...live]) plans.set(ref.task.id, ref);
@@ -71,13 +69,11 @@ export function buildDelegation({ live, finished, durable, latestPrompt }: {
     const merge = record?.merge;
     const mergeStatus = merge?.status ?? (merge?.empty ? "empty" : merge?.merged ? "merged" : "");
     const retired = mergeStatus === "merged" || mergeStatus === "empty";
-    const mergePending = !retired && (Boolean(mergeStatus) || (status === "done" && Boolean(record?.workspace_id || plan?.task.workspace_id)));
-    const active = status === "running" || status === "queued";
-    const stopped = status === "error" || status === "timeout" || status === "blocked";
-    const recent = !record || record.client_id === group || liveIds.has(id);
-    if (!active && !stopped && !mergePending && !recent) continue;
-    const branch = record?.branch ?? plan?.task.branch ?? undefined;
     const workspaceId = record?.workspace_id ?? plan?.task.workspace_id ?? undefined;
+    if (retired || !workspaceId || !visible.has(workspaceId)) continue;
+    const mergePending = !retired && (Boolean(mergeStatus) || (status === "done" && Boolean(record?.workspace_id || plan?.task.workspace_id)));
+    const stopped = status === "error" || status === "timeout" || status === "blocked";
+    const branch = record?.branch ?? plan?.task.branch ?? undefined;
     const label = mergePending && status === "done" ? `완료 · 병합 대기 · ${MERGE_LABEL[mergeStatus] ?? (mergeStatus || "검토 필요")}`
       : status === "done" && mergeStatus ? `완료 · ${MERGE_LABEL[mergeStatus] ?? (mergeStatus || "검토 필요")}`
       : STATUS_LABEL[status] ?? status;

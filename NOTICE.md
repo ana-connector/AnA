@@ -41,8 +41,9 @@ The [Prompt Bar](https://reactbits.dev/micro/prompt-bar) and
 [Call Chip](https://reactbits.dev/c/micro/call-chip),
 [Lattice Loader](https://reactbits.dev/c/micro/lattice-loader),
 [Thought Line](https://reactbits.dev/c/micro/thought-line),
-[Key Reveal](https://reactbits.dev/c/micro/key-reveal), and
-[Agent Relay](https://reactbits.dev/micro/agent-relay) in
+[Key Reveal](https://reactbits.dev/c/micro/key-reveal),
+[Agent Relay](https://reactbits.dev/micro/agent-relay), and
+[Status Mark](https://reactbits.dev/micro/status-mark) in
 `apps/web/src/components/react-bits/` are adapted from React Bits, Copyright
 (c) 2026 David Haz. The upstream license is included at
 [`apps/web/src/components/react-bits/LICENSE.md`](apps/web/src/components/react-bits/LICENSE.md).

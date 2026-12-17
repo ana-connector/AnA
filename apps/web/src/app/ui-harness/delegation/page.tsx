@@ -20,8 +20,11 @@ const SCENES: Record<string, { live: SubagentTask[]; durable: TaskState[] }> = {
     live: [
       task("a", "브랜치 이름 규칙 적용", "running"), task("b", "초시계 수정", "running"),
       task("c", LONG, "running"), task("d", "문서 정리", "done"), task("e", "테스트 보강", "error"),
+      task("removed", "삭제된 과거 실행 작업", "running"),
     ],
-    durable: [record("f", "병합 대기 작업", "done", { status: "conflict", detail: "충돌 해결 필요" })],
+    durable: [record("f", "병합 대기 작업", "done", { status: "conflict", detail: "충돌 해결 필요" }),
+      record("old-error", "삭제된 과거 실패", "error"),
+      record("merged", "병합 완료 브랜치", "done", { status: "merged" })],
   },
   settled: { live: [], durable: [record("a", "끝난 작업", "done", { status: "merged" })] },
 };
@@ -32,7 +35,7 @@ export default function DelegationHarness() {
   if (process.env.NODE_ENV === "production") return null;
   const data = SCENES[scene];
   const delegation = buildDelegation({
-    live: data.live.map((item) => ({ task: item })), finished: [], durable: data.durable, latestPrompt: "c1",
+    live: data.live.map((item) => ({ task: item })), finished: [], durable: data.durable, visibleWorkspaceIds: scene === "settled" ? [] : ["ws-a", "ws-b", "ws-c", "ws-d", "ws-e", "ws-f", "ws-merged"],
   });
   return <div className="relative flex h-svh flex-col bg-background p-4">
     <div className="flex gap-2">

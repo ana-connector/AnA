@@ -60,9 +60,9 @@ with sync_playwright() as p:
     # --- one running ------------------------------------------------------
     scene(page, "one")
     pill = page.locator(PILL)
-    check("one running task shows only the count", pill.inner_text().strip() == "1", pill.inner_text())
+    check("one running task shows only the count", pill.locator(".status-mark__label").inner_text().strip() == "1", pill.inner_text())
     check("the pill announces the running count", pill.get_attribute("aria-label") == "실행 중인 위임 작업 1개")
-    check("the collapsed pill has a spinner", page.locator(f'{PILL} svg[class*="animate-spin"]').count() == 1)
+    check("the collapsed pill has a spinner", page.locator(f'{PILL} .status-mark[data-status="running"]').count() == 1)
     collapsed = page.evaluate(BOX)
     check("it sits at the top, clear of the composer", collapsed["top"] >= 0 and collapsed["bottom"] < collapsed["composerTop"])
     check("the relay card is not reachable while collapsed", page.get_by_role("radiogroup").count() == 0
@@ -70,9 +70,23 @@ with sync_playwright() as p:
 
     # --- hover expands and shows the relay --------------------------------
     pill.hover()
+    samples = page.evaluate("""async () => {
+      const samples = [];
+      const root = document.querySelector('[data-slot=delegation-island] > div');
+      const card = document.querySelector('.agent-relay');
+      const start = performance.now();
+      while (performance.now() - start < 320) {
+        samples.push({width: root.getBoundingClientRect().width, card: card.getBoundingClientRect().width});
+        await new Promise(requestAnimationFrame);
+      }
+      return samples;
+    }""")
+    check("expanding never reflows the relay diagram", max(s["card"] for s in samples) - min(s["card"] for s in samples) < 1)
+    check("expansion does not bounce or restart", all(b["width"] >= a["width"] - 1 for a, b in zip(samples, samples[1:])))
     page.wait_for_selector("[role=radiogroup]", state="visible", timeout=3000)
     page.wait_for_timeout(450)
     wide = page.evaluate(BOX)
+    check("Status Mark uses an animated progress arc", page.locator(f"{PILL} .status-mark__ring").get_attribute("stroke-dasharray") is not None)
     check("hover widens the island", wide["width"] > collapsed["width"] + 100, f"{collapsed['width']} -> {wide['width']}")
     check("hover shows the Agent Relay radiogroup", page.get_by_role("radiogroup", name="위임 작업").is_visible())
     check("the hub label is Korean", "위임" in page.locator(".agent-relay__label").inner_text())
@@ -95,7 +109,7 @@ with sync_playwright() as p:
     scene(page, "many")
     page.mouse.move(700, 500)
     pill = page.locator(PILL)
-    check("many: the collapsed count is the running tasks only", pill.inner_text().strip() == "3", pill.inner_text())
+    check("many: the collapsed count is the running tasks only", pill.locator(".status-mark__label").inner_text().strip() == "3", pill.inner_text())
     for _ in range(12):
         page.keyboard.press("Tab")
         if page.evaluate("() => document.activeElement?.matches('[data-slot=delegation-island] > div > button')"):
@@ -123,6 +137,10 @@ with sync_playwright() as p:
           not page.get_by_role("radiogroup").is_visible()
           and page.evaluate("() => document.activeElement?.getAttribute('aria-expanded') === 'false'"))
 
+    check("removed and merged branches never appear in the relay",
+          page.get_by_role("radio", include_hidden=True).count() == 6 and page.get_by_text("삭제된 과거 실행 작업").count() == 0
+          and page.get_by_text("삭제된 과거 실패").count() == 0 and page.get_by_text("병합 완료 브랜치").count() == 0)
+
     # --- long names stay inside the island ---------------------------------
     pill = page.locator(PILL)
     pill.hover()
@@ -138,8 +156,7 @@ with sync_playwright() as p:
     # --- settled work leaves -------------------------------------------------
     scene(page, "settled")
     page.mouse.move(700, 500)
-    check("finished and merged work does not linger as a running badge",
-          page.locator(PILL).count() == 0 or page.locator(f'{PILL} svg[class*="animate-spin"]').count() == 0)
+    check("finished and merged branches remove the island entirely", page.locator(ISLAND).count() == 0)
 
     # --- the transcript no longer carries its own card ----------------------
     page.goto(f"{BASE}/ui-harness", wait_until="networkidle")

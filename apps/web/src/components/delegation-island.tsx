@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { AlertTriangleIcon, CheckIcon, Clock3Icon, LoaderCircleIcon } from "lucide-react";
+import StatusMark from "@/components/react-bits/StatusMark";
 import AgentRelay from "@/components/react-bits/AgentRelay";
 import type { Delegation, DelegationItem } from "@/lib/delegation";
 import { cn } from "@/lib/utils";
@@ -21,6 +21,9 @@ export function DelegationIsland({ delegation, onOpen }: {
   const [pinned, setPinned] = useState(false);
   const [picked, setPicked] = useState<string>();
   const suppressFocus = useRef(false);
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancelLeave = () => clearTimeout(leaveTimer.current);
+  useEffect(() => () => clearTimeout(leaveTimer.current), []);
   useEffect(() => {
     if (!pinned) return;
     const close = (event: PointerEvent) => {
@@ -38,7 +41,7 @@ export function DelegationIsland({ delegation, onOpen }: {
 
   if (!items.length) return null;
 
-  const close = () => { setPinned(false); setHover(false); setFocused(false); };
+  const close = () => { cancelLeave(); setPinned(false); setHover(false); setFocused(false); };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || !open) return;
     event.stopPropagation();
@@ -58,26 +61,27 @@ export function DelegationIsland({ delegation, onOpen }: {
     if (item.openable) { onOpen(item); close(); }
   };
 
-  const Icon = running > 0 ? LoaderCircleIcon : queued > 0 ? Clock3Icon : attention > 0 ? AlertTriangleIcon : CheckIcon;
+  const status = running > 0 ? "running" : queued > 0 ? "pending" : attention > 0 ? "failed" : "done";
   const summary = running > 0 ? String(running) : queued > 0 ? `대기 ${queued}` : attention > 0 ? `확인 필요 ${attention}` : `완료 ${done}/${total}`;
   const spoken = running > 0 ? `실행 중인 위임 작업 ${running}개`
     : queued > 0 ? `대기 중인 위임 작업 ${queued}개`
     : attention > 0 ? `확인이 필요한 위임 작업 ${attention}개` : `위임 작업 ${total}개 중 ${done}개 완료`;
 
   return (
-    <div data-slot="delegation-island" className="pointer-events-none absolute inset-x-0 top-2 z-30 flex justify-center px-3 pt-[env(safe-area-inset-top)]">
+    <div data-slot="delegation-island" className="pointer-events-none absolute inset-x-0 top-2 z-30 flex justify-center px-3 pt-[env(safe-area-inset-top)]" style={{ containerType: "inline-size" }}>
       <div
         ref={root}
         data-open={open ? "" : undefined}
+        style={{ width: open ? "var(--island-width)" : "9rem" }}
         className={cn(
           "pointer-events-auto min-w-0 overflow-hidden border border-border bg-popover text-popover-foreground shadow-lg",
-          "w-[min(26rem,calc(100vw-1.5rem))] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-top-2",
-          "motion-safe:transition-[max-width,border-radius] motion-safe:duration-300 motion-safe:ease-[cubic-bezier(.2,.8,.2,1)]",
-          open ? "max-w-full rounded-3xl" : "max-w-36 rounded-full",
+          "[--island-width:min(26rem,calc(100cqw-1.5rem))] max-w-full",
+          "motion-safe:transition-[width,border-radius] motion-safe:duration-250 motion-safe:ease-[cubic-bezier(.2,.8,.2,1)]",
+          open ? "rounded-3xl" : "rounded-[1.375rem]",
         )}
         onKeyDown={onKeyDown}
-        onPointerEnter={(event) => { if (event.pointerType === "mouse") setHover(true); }}
-        onPointerLeave={(event) => { if (event.pointerType === "mouse") setHover(false); }}
+        onPointerEnter={(event) => { if (event.pointerType === "mouse") { cancelLeave(); setHover(true); } }}
+        onPointerLeave={(event) => { if (event.pointerType === "mouse") leaveTimer.current = setTimeout(() => setHover(false), 120); }}
         onFocus={(event) => { if (!suppressFocus.current && event.target.matches(":focus-visible")) setFocused(true); }}
         onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
       >
@@ -87,18 +91,17 @@ export function DelegationIsland({ delegation, onOpen }: {
           aria-expanded={open}
           aria-label={spoken}
           onClick={() => setPinned((value) => !value)}
-          className="flex min-h-10 w-full items-center gap-2 px-4 text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          className="relative flex min-h-11 w-full items-center gap-2 px-4 text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         >
-          <Icon aria-hidden className={cn("size-4 shrink-0", running > 0 && "text-primary motion-safe:animate-spin", running === 0 && attention > 0 && "text-destructive")} />
-          <span aria-hidden className="tabular-nums">{summary}</span>
-          {open && <span aria-hidden className="ml-auto min-w-0 truncate text-xs font-normal text-muted-foreground">위임 작업 · 완료 {done}/{total}</span>}
+          <StatusMark status={status} label={summary} size={18} strike={false} className="shrink-0 tabular-nums" doneColor="var(--primary)" errorColor="var(--destructive)" />
+          <span aria-hidden className={cn("pointer-events-none absolute right-4 text-xs font-normal text-muted-foreground motion-safe:transition-[opacity,visibility] motion-safe:duration-150", open ? "visible opacity-100 delay-100" : "invisible opacity-0")}>위임 작업 · 완료 {done}/{total}</span>
         </button>
-        <div className={cn(
-          "grid motion-safe:transition-[grid-template-rows,opacity,visibility] motion-safe:duration-300",
-          open ? "visible grid-rows-[1fr] opacity-100" : "invisible grid-rows-[0fr] opacity-0",
+        <div inert={!open} aria-hidden={!open} className={cn(
+          "grid motion-safe:transition-[grid-template-rows,opacity,visibility] motion-safe:duration-250 motion-safe:ease-[cubic-bezier(.2,.8,.2,1)]",
+          open ? "visible grid-rows-[1fr] opacity-100" : "invisible pointer-events-none grid-rows-[0fr] opacity-0",
         )}>
           <div className="min-h-0 overflow-hidden">
-            <div className="flex max-h-[min(60svh,30rem)] min-w-0 flex-col gap-2 px-3 pb-3">
+            <div className="flex max-h-[min(60svh,30rem)] w-(--island-width) flex-col gap-2 px-3 pb-3">
               <div className="flex min-h-0 justify-center overflow-y-auto overscroll-contain py-1" onClick={onActivate}>
                 <AgentRelay agents={agents} value={selected?.id} onChange={setPicked} label="위임" ariaLabel="위임 작업" width={392} />
               </div>

@@ -21,6 +21,7 @@ import { agentHref } from "@/lib/workspace-routes";
 import { dev, type TaskState } from "@/lib/development";
 import { DelegationIsland } from "@/components/delegation-island";
 import { buildDelegation, type DelegationItem } from "@/lib/delegation";
+import { useWorkspaces } from "@/hooks/use-workspaces";
 import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { publishLiveAgents } from "@/lib/agent-live";
 import { Reasoning } from "@/components/reasoning";
@@ -360,12 +361,19 @@ export default function ChatPage({ sessionId }: { sessionId: string }) {
   }, [sessionId, activeTasks, streaming, turnsFinished]);
   const currentPromptId = messages.findLast((message) => message.role === "user")?.clientId;
   const durablePlan = currentPromptId ? taskStates.some((task) => task.client_id === currentPromptId) : false;
+  const { workspaces } = useWorkspaces();
+  const visibleBranchIds = useMemo(() => {
+    const selected = workspaces?.find((item) => item.id === sessionId);
+    const checkout = workspaces?.find((item) => item.id === selected?.conversation_of) ?? selected;
+    const projectId = checkout?.parent_id ?? checkout?.id;
+    return (workspaces ?? []).filter((item) => item.parent_id === projectId && !item.conversation_of && !item.archived).map((item) => item.id);
+  }, [workspaces, sessionId]);
   const delegation = useMemo(() => buildDelegation({
     live: plan?.tasks.map((task) => ({ task })) ?? [],
     finished: messages.flatMap((message) => message.plan?.tasks.map((task) => ({ task, turnId: message.turnId })) ?? []),
     durable: taskStates,
-    latestPrompt: currentPromptId,
-  }), [plan, messages, taskStates, currentPromptId]);
+    visibleWorkspaceIds: visibleBranchIds,
+  }), [plan, messages, taskStates, visibleBranchIds]);
   const openDelegated = (item: DelegationItem) => {
     if (item.workspaceId) openSubagent(`/${encodeURIComponent(item.workspaceId)}`, { title: item.title, detail: item.branch });
     else if (item.plan) openTask(item.plan.task, item.plan.turnId);
