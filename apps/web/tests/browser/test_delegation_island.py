@@ -49,6 +49,99 @@ def run(browser, **context):
     return ctx, page, errors
 
 
+MARK = f"{PILL} .status-mark"
+# Mark, caption and aria-label the collapsed pill must show for a lone task.
+OUTCOMES = {
+    "review": ("review", "병합 대기 1", "병합 대기 중인 위임 작업 1개"),
+    "only-error": ("failed", "실패 1", "실패한 위임 작업 1개"),
+    "only-timeout": ("failed", "실패 1", "실패한 위임 작업 1개"),
+    "only-blocked": ("failed", "실패 1", "실패한 위임 작업 1개"),
+    "only-checked": ("failed", "실패 1", "실패한 위임 작업 1개"),
+    "only-conflict": ("failed", "실패 1", "실패한 위임 작업 1개"),
+    "only-cancelled": ("cancelled", "취소 1", "취소된 위임 작업 1개"),
+}
+
+
+def check_outcomes(page):
+    for name, (mark, caption, spoken) in OUTCOMES.items():
+        scene(page, name)
+        page.mouse.move(700, 500)
+        got = page.locator(MARK).get_attribute("data-status")
+        check(f"{name}: collapsed mark is {mark}", got == mark, str(got))
+        check(f"{name}: caption is '{caption}'", page.locator(f"{MARK} .status-mark__label").inner_text().strip() == caption)
+        check(f"{name}: aria-label is '{spoken}'", page.locator(PILL).get_attribute("aria-label") == spoken)
+    scene(page, "retired")
+    check("done and merged is hidden", page.locator(ISLAND).count() == 0)
+    scene(page, "review")
+    check("successful task waiting for merge never shows the red X", page.locator(f'{ISLAND} .status-mark[data-status="failed"]').count() == 0)
+
+    scene(page, "outcomes")
+    page.mouse.move(700, 500)
+    check("mixed: failures outrank review in the mark", page.locator(MARK).get_attribute("data-status") == "failed")
+    caption = page.locator(f"{MARK} .status-mark__label").inner_text()
+    check("mixed: counts per category", all(word in caption for word in ("실패 5", "병합 대기 2", "취소 1")), caption)
+    page.locator(PILL).hover()
+    page.wait_for_selector("[role=radiogroup]", state="visible")
+    page.wait_for_timeout(450)
+    rows = {row.inner_text().split("\n")[0]: row.inner_text() for row in page.get_by_role("radio").all()}
+    check("per-item: done waiting for merge reads 병합 대기", "병합 대기" in rows["병합 대기"] and "실패" not in rows["병합 대기"], rows["병합 대기"])
+    check("per-item: verification pass stays review", "병합 대기" in rows["검증 통과 후 병합 대기"])
+    check("per-item: cancelled reads 취소됨", "취소됨" in rows["취소한 작업"], rows["취소한 작업"])
+    check("per-item: verification failure reads 검증 실패", "검증 실패" in rows["검증 실패"])
+    check("per-item: conflict reads 병합 실패", "병합 실패" in rows["병합 충돌"])
+    check("per-item: timeout and blocked keep their labels", "시간 초과" in rows["시간 초과"] and "입력 필요" in rows["입력 필요"])
+
+
+SCROLL = """() => {
+  const scroller = document.querySelector('.agent-relay').parentElement;
+  const island = document.querySelector('[data-slot=delegation-island] > div').getBoundingClientRect();
+  const composer = document.getElementById('composer').getBoundingClientRect();
+  const style = getComputedStyle(scroller);
+  const nested = [...document.querySelectorAll('[data-slot=delegation-island] *')].filter(el => {
+    const s = getComputedStyle(el);
+    return el !== scroller && /(auto|scroll)/.test(s.overflowY) && el.scrollHeight > el.clientHeight + 1;
+  }).length;
+  const detail = document.querySelector('[data-slot=delegation-island] [aria-live]').getBoundingClientRect();
+  return { barWidth: scroller.offsetWidth - scroller.clientWidth, scrollbarWidth: style.scrollbarWidth,
+           scrolls: scroller.scrollHeight > scroller.clientHeight + 1, client: scroller.clientHeight,
+           bottom: island.bottom, composerTop: composer.top, top: island.top, nested,
+           detailVisible: detail.bottom <= island.bottom + 1 && detail.top >= island.top,
+           left: island.left, right: island.right, vw: innerWidth, overflow: document.documentElement.scrollWidth > innerWidth };
+}"""
+
+
+def check_relay(page, tag):
+    for n in (1, 3, 6, 12):
+        scene(page, f"n{n}")
+        page.mouse.move(5, 300)
+        pill = page.locator(PILL)
+        pill.hover() if page.viewport_size["width"] > 600 else pill.tap()
+        page.wait_for_selector("[role=radiogroup]", state="visible")
+        page.wait_for_timeout(500)
+        m = page.evaluate(SCROLL)
+        check(f"{tag} n={n}: no visible scrollbar", m["barWidth"] <= 0 and m["scrollbarWidth"] == "none", str(m))
+        check(f"{tag} n={n}: no second scrollbar", m["nested"] == 0, str(m))
+        check(f"{tag} n={n}: detail panel visible, island clear of composer",
+              m["detailVisible"] and m["bottom"] <= m["composerTop"] and m["top"] >= 0, str(m))
+        check(f"{tag} n={n}: fits the screen", m["left"] >= 0 and m["right"] <= m["vw"] and not m["overflow"], str(m))
+        if n == 1 or (n <= 3 and page.viewport_size["height"] >= 700):
+            check(f"{tag} n={n}: few tasks need no scrolling", not m["scrolls"], str(m))
+        top = page.evaluate("""() => { const s = document.querySelector('.agent-relay').parentElement.getBoundingClientRect();
+          return document.querySelector('.agent-relay__option').getBoundingClientRect().top >= s.top - 1; }""")
+        check(f"{tag} n={n}: the first task is not clipped above the list", top)
+        if n == 12:
+            page.get_by_role("radio").first.focus()
+            for _ in range(11):
+                page.keyboard.press("ArrowDown")
+            page.wait_for_timeout(250)
+            last = page.evaluate("""() => { const s = document.querySelector('.agent-relay').parentElement.getBoundingClientRect();
+              const r = document.activeElement.getBoundingClientRect(); return r.top >= s.top - 1 && r.bottom <= s.bottom + 1; }""")
+            check(f"{tag} n=12: arrow keys scroll the last task into reach", last and page.evaluate("() => document.activeElement.getAttribute('aria-checked')") == "true")
+        page.mouse.click(page.viewport_size["width"] / 2, page.viewport_size["height"] - 8)
+        page.mouse.move(5, 300)
+        page.wait_for_timeout(450)
+
+
 with sync_playwright() as p:
     browser = p.chromium.launch(executable_path=os.environ.get("CHROMIUM") or None)
     ctx, page, errors = run(browser)
@@ -110,6 +203,7 @@ with sync_playwright() as p:
     page.mouse.move(700, 500)
     pill = page.locator(PILL)
     check("many: the collapsed count is the running tasks only", pill.locator(".status-mark__label").inner_text().strip() == "3", pill.inner_text())
+    page.focus("#scene-n12")
     for _ in range(12):
         page.keyboard.press("Tab")
         if page.evaluate("() => document.activeElement?.matches('[data-slot=delegation-island] > div > button')"):
@@ -153,6 +247,9 @@ with sync_playwright() as p:
     check("long task names do not push rows out of the island", inside)
     check("the expanded island stays above the composer", page.evaluate(BOX)["bottom"] <= page.evaluate(BOX)["composerTop"])
 
+    check_outcomes(page)
+    check_relay(page, "desktop")
+
     # --- settled work leaves -------------------------------------------------
     scene(page, "settled")
     page.mouse.move(700, 500)
@@ -178,6 +275,12 @@ with sync_playwright() as p:
     check("touch: tapping outside closes it", not page.get_by_role("radiogroup").is_visible())
     ctx.close()
 
+    for width, height in ((320, 568), (430, 700)):
+        ctx, page, more_errors = run(browser, has_touch=True, viewport={"width": width, "height": height})
+        touch_errors += more_errors
+        check_relay(page, f"mobile {width}")
+        ctx.close()
+
     # --- dark and reduced motion --------------------------------------------
     ctx, page, dark_errors = run(browser, color_scheme="dark", reduced_motion="reduce")
     page.evaluate("document.documentElement.classList.add('dark')")
@@ -191,6 +294,13 @@ with sync_playwright() as p:
     check("dark theme resolves the relay card color", card != "", card)
     bg = page.evaluate("() => getComputedStyle(document.querySelector('.agent-relay__option')).backgroundColor")
     check("dark card is dark", page.evaluate("""() => { const c = document.createElement('canvas').getContext('2d'); c.fillStyle = getComputedStyle(document.querySelector('.agent-relay__option')).backgroundColor; c.fillRect(0,0,1,1); return [...c.getImageData(0,0,1,1).data].slice(0,3).reduce((a,b)=>a+b,0) < 200; }"""), bg)
+    check_outcomes(page)
+    check_relay(page, "dark desktop")
+    ctx.close()
+    ctx, page, more_errors = run(browser, color_scheme="dark", has_touch=True, viewport={"width": 360, "height": 640})
+    page.evaluate("document.documentElement.classList.add('dark')")
+    dark_errors += more_errors
+    check_relay(page, "dark mobile 360")
     ctx.close()
     browser.close()
 

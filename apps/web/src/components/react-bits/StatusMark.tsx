@@ -5,7 +5,7 @@ import { animate, useMotionValue, useReducedMotion } from 'motion/react';
 
 import './StatusMark.css';
 
-export type StatusMarkStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled';
+export type StatusMarkStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled' | 'review';
 
 export interface StatusMarkProps {
   status?: StatusMarkStatus;
@@ -14,6 +14,7 @@ export interface StatusMarkProps {
   color?: string;
   doneColor?: string;
   errorColor?: string;
+  reviewColor?: string;
   size?: number;
   strokeWidth?: number;
   dashes?: number;
@@ -37,7 +38,8 @@ const TEXT: Record<StatusMarkStatus, string> = {
   running: '실행 중',
   done: '완료',
   failed: '실패',
-  cancelled: '취소됨'
+  cancelled: '취소됨',
+  review: '병합 대기'
 };
 const IDLE_DASH = 0.3;
 
@@ -50,6 +52,7 @@ const StatusMark: React.FC<StatusMarkProps> = ({
   color = 'currentColor',
   doneColor = '#22c55e',
   errorColor = '#ef4444',
+  reviewColor = '#6f7fb8',
   size = 20,
   strokeWidth = 2,
   dashes = 8,
@@ -69,7 +72,7 @@ const StatusMark: React.FC<StatusMarkProps> = ({
   const P = C / Math.max(1, dashes);
   const determinate = status === 'running' && typeof progress === 'number' && Number.isFinite(progress);
   const indeterminate = status === 'running' && !determinate;
-  const solid = status === 'running' || status === 'done' || status === 'failed';
+  const solid = status === 'running' || status === 'done' || status === 'failed' || status === 'review';
   const targetArc = indeterminate ? clamp01(arcLength) : determinate ? clamp01(progress as number) : 1;
 
   const mode = useMotionValue(solid ? 1 : 0);
@@ -150,6 +153,7 @@ const StatusMark: React.FC<StatusMarkProps> = ({
           '--sm-color': color,
           '--sm-done': doneColor,
           '--sm-error': errorColor,
+          '--sm-review': reviewColor,
           '--sm-fill': fillOpacity,
           '--sm-font': `${fontSize}px`,
           '--sm-draw': `${drawDuration}ms`,
@@ -169,6 +173,7 @@ const StatusMark: React.FC<StatusMarkProps> = ({
       >
         <circle className="status-mark__track" cx="12" cy="12" r={r} transform="rotate(-90 12 12)" />
         <circle ref={ringRef} className="status-mark__ring" cx="12" cy="12" r={r} transform="rotate(-90 12 12)" />
+        <circle className="status-mark__dot" cx="12" cy="12" r="2.6" />
         <path className="status-mark__check" d={CHECK} pathLength="1" />
         <path className="status-mark__cross" d={CROSS} pathLength="1" />
       </svg>
