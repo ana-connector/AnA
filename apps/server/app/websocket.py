@@ -34,6 +34,8 @@ def branch_turn_content(instruction: str, output: str, task: dict, secrets: list
     ):
         append_text(blocks, response)
     meta = {"blocks": blocks}
+    if task.get("duration_ms") is not None:
+        meta["duration_ms"] = task["duration_ms"]
     if task.get("runtime_id"):
         meta["runtime_id"] = task["runtime_id"]
     if task.get("error"):

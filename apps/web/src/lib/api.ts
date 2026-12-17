@@ -106,6 +106,7 @@ export type HistoryTurn = {
     blocks?: HistoryBlock[];
     client_id?: string;
     internal_turn?: boolean;
+    duration_ms?: number;
     subagents?: {
       id: string;
       title: string;
@@ -115,6 +116,8 @@ export type HistoryTurn = {
       agent: string;
       model?: string | null;
       status: string;
+      started_at?: number;
+      duration_ms?: number;
       error?: string;
       output?: string;
       tokens?: number;

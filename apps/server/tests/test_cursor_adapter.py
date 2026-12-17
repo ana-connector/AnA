@@ -134,9 +134,12 @@ async def test_started_and_completed_share_one_id(tmp_path):
     """So the transcript updates the entry instead of showing one command
     twice, and the id has no newline in it."""
     events = await _collect(_adapter(tmp_path).run_stream("ping"))
-    ids = [e.raw["tool"]["tool_use_id"] for e in events if e.type == "tool"]
+    tools = [e.raw["tool"] for e in events if e.type == "tool"]
+    ids = [tool["tool_use_id"] for tool in tools]
 
     assert ids == ["call-abc-0", "call-abc-0", "call-abc-1"]
+    assert tools[0]["started_at_ms"] == 1 and "ended_at_ms" not in tools[0]
+    assert tools[1]["ended_at_ms"] == 2
 
 
 def test_a_tool_call_frame_with_no_call_is_ignored():

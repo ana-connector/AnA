@@ -951,6 +951,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
 
     writer = get_stream_writer()
     started_at = time.time()
+    timing = configurable.get("turn_timing")
     tracer = configurable.get("tracer") or NULL_TRACER
     usage_tracker = configurable.get("usage_tracker")
     trace = tracer.trace(
@@ -961,14 +962,15 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
 
     last_agent = state.get("last_agent")
     async def reject_tier(message: str) -> dict:
-        writer({"type": "error", "text": message, "is_error": True, "session_id": None})
+        duration = {"duration_ms": timing.finish()} if timing is not None else {}
         await _store_turn_or_log(
             pool, embedding_model, thread_id=thread_id, session_id=None,
             prompt=mask_secrets(state["prompt"], configurable.get("secrets") or []),
             response=message, cost_usd=None,
             agent=last_agent or "claude",
-            meta={"error": message, "client_id": configurable.get("client_id") or ""},
+            meta={"error": message, "client_id": configurable.get("client_id") or "", **duration},
         )
+        writer({"type": "error", "text": message, "is_error": True, "session_id": None, **duration})
         return {"response_text": message}
 
     # Which CLI answers is a rule-set decision unless the client named one:
@@ -1669,21 +1671,6 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 elif not (is_auth_failure(outcome.error_text) and follow_up and follow_up.tier == rung.tier):
                     follow_up = None
             if follow_up is None:
-                # Either an ordinary failure (report it as-is) or the chain is
-                # exhausted (nothing left to try). Either way this attempt was
-                # the last one, so its end-of-turn frame goes out now.
-                if outcome.result_payload is not None:
-                    writer(outcome.result_payload)
-                if for_error_text:
-                    writer(
-                        {
-                            "type": "error",
-                            "text": for_error_text,
-                            "session_id": session_id,
-                            "is_error": True,
-                            "agent": rung.agent,
-                        }
-                    )
                 break
 
             failed_over = True
@@ -1701,6 +1688,10 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             for_error_text = ""
             response_text = ""  # never retain the failed CLI's partial answer
     finally:
+        # Snapshot work time before persistence. Live terminal frames and
+        # restored history must agree, even if storage or delivery is slow.
+        duration = {"duration_ms": timing.finish()} if timing is not None else {}
+        cancelled = sys.exc_info()[0] is asyncio.CancelledError
         context_through = conversation.through
         context_shortened_through = conversation.shortened_through
         logger.info(
@@ -1730,6 +1721,9 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
             final_response = f"{response_text}\n{notice}" if response_text else notice
         else:
             final_response = response_text
+        blocks = _timeline_blocks(configurable) or []
+        if cancelled and not final_response and blocks:
+            final_response = "작업이 취소되었습니다."
         # asyncio.CancelledError is a BaseException (not Exception, since
         # Python 3.8), so it is NOT caught by `except Exception` above — it
         # passes straight through to this `finally` block instead, exactly
@@ -1747,7 +1741,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
         # what later turns retrieve and what anyone reading the history sees.
         final_response = mask_secrets(final_response, configurable.get("secrets") or [])
         failure_reason = mask_secrets(failure_reason, configurable.get("secrets") or [])
-        if caught_exc is None and not final_response:
+        if caught_exc is None and not final_response and not blocks:
             # The conversation's memory is this row. A turn that ends with
             # nothing to say is a real case — a cancel, mostly — but it used
             # to leave no trace of why the history has a gap in it.
@@ -1755,7 +1749,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 "storing nothing for turn on %s: no answer text and no error",
                 thread_id,
             )
-        if caught_exc is not None or final_response:
+        else:
             # The row first, and the file after it. They used to be the other
             # way round, so a transcript file that could not be written —
             # a workspace directory that is gone, a full disk — took the
@@ -1772,6 +1766,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                 # What the reply was made of besides text, so reopening the
                 # conversation shows the work rather than only the answer.
                 meta={
+                    **duration,
                     "client_id": configurable.get("client_id"),
                     "internal_turn": bool(configurable.get("internal_turn")),
                     **({"runtime_id": configurable["initial_worker"]["runtime_id"]}
@@ -1788,7 +1783,7 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                         subagent_results, configurable.get("native_agents", {})
                     ),
                     "failed_over": failed_over,
-                    "blocks": configurable["timeline"].blocks if configurable.get("timeline") else [],
+                    "blocks": blocks,
                 },
             )
             if turn_id is not None:
@@ -1809,7 +1804,6 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
         # that happened must still be counted. asyncio.CancelledError is a
         # BaseException, so it shows up in sys.exc_info() here rather than in
         # the except clause above.
-        cancelled = sys.exc_info()[0] is asyncio.CancelledError
         outcome_label = (
             "cancelled"
             if cancelled
@@ -1858,8 +1852,15 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
     session_ids[used_rung.agent] = session_id
     if turn_id is not None:
         session_cursors[used_rung.agent] = turn_id
-    if in_flight is not None and not in_flight.failed and in_flight.result_payload is not None:
-        writer(in_flight.result_payload)
+    if for_error_text:
+        writer({"type": "error", "text": for_error_text, "session_id": session_id,
+                "is_error": True, "agent": used_rung.agent, **duration})
+    elif in_flight is not None and in_flight.result_payload is not None:
+        writer({**in_flight.result_payload, **duration})
+    else:
+        writer({"type": "result", "text": final_response, "session_id": session_id,
+                "agent": used_rung.agent, "is_error": False, "total_cost_usd": total_cost_usd,
+                "total_tokens": total_tokens, **duration})
 
     return {
         "session_id": session_id,

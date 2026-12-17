@@ -202,17 +202,18 @@ class CursorAdapter(AgentAdapter):
         # and a newline in an id reaches the UI as a broken line.
         raw_id = str(event.get("call_id") or payload.get("toolCallId") or "")
         call_id = raw_id.splitlines()[0].strip() if raw_id else None
+        tool = cli_tool_record(
+            "cursor", kind[: -len("ToolCall")],
+            args if isinstance(args, dict) else {}, call_id,
+        )
+        for source, target in (("startedAtMs", "started_at_ms"), ("completedAtMs", "ended_at_ms")):
+            value = payload.get(source)
+            if isinstance(value, int) or (isinstance(value, str) and value.isascii() and value.isdecimal()):
+                tool[target] = int(value)
         return AdapterEvent(
             type="tool",
             session_id=session_id,
-            raw={
-                "tool": cli_tool_record(
-                    "cursor",
-                    kind[: -len("ToolCall")],
-                    args if isinstance(args, dict) else {},
-                    call_id,
-                )
-            },
+            raw={"tool": tool},
         )
 
     @staticmethod

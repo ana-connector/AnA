@@ -72,9 +72,10 @@ export type ChatEvent =
       client_id?: string;
       accepted?: boolean;
       items?: { client_id: string; text: string; agent: string; started_at: number }[];
-      /** Epoch seconds, by the server's clock: when a phase started, or when
-       *  a prompt was submitted. Read through the offset learned on connect. */
+      /** Server epoch seconds for the start of a turn or phase. */
       started_at?: number;
+      /** Server-measured duration sent with a terminal event. */
+      duration_ms?: number;
       /** The server's clock at connect time (thread_id frame only). */
       server_now?: number;
       rule_id?: string | null;
@@ -137,6 +138,7 @@ export type ChatMessage = {
   /** When this was sent (user) or finished (agent), in epoch milliseconds.
    *  Absent on messages restored from before this was recorded. */
   at?: number;
+  durationMs?: number;
   /** The turn this message was restored from, so a trimmed tool call can be
    *  asked for in full. Absent on messages from the live socket, whose tool
    *  records arrived whole. */
@@ -200,6 +202,10 @@ export type SubagentTask = {
    *  so "codex" alone does not say what ran. */
   model?: string;
   status: "running" | "done" | "error" | "timeout" | "blocked" | "unknown";
+  started_at?: number;
+  duration_ms?: number;
+  /** Server start translated to the browser's clock for live rendering. */
+  startedAt?: number;
   error?: string;
   output?: string;
   cost_usd?: number;
@@ -337,6 +343,7 @@ function messagesFromTurns(turns: HistoryTurn[]): ChatMessage[] {
       model: turn.meta?.model ?? undefined,
       blocks,
       turnId: turn.id,
+      durationMs: turn.meta?.duration_ms,
       plan: subagents.length
         ? {
             mode: "delegate",
@@ -350,6 +357,7 @@ function messagesFromTurns(turns: HistoryTurn[]): ChatMessage[] {
               agent: task.agent,
               model: task.model ?? undefined,
               status: (task.status as SubagentTask["status"]) ?? "done",
+              duration_ms: task.duration_ms,
               error: task.error,
               output: task.output,
               tokens: task.tokens,
@@ -555,6 +563,7 @@ export function useChatSocket(initialThreadId: string) {
 
       const socket = new WebSocket(url);
       socketRef.current = socket;
+      let isWorkerBranch = false;
 
       socket.onopen = () => {
         retryDelayMs = 1000;
@@ -629,7 +638,10 @@ export function useChatSocket(initialThreadId: string) {
           setPlan(null);
           setPlanOutcome(null);
           setRoute(null);
-          setStatus({ phase: "thinking", agent, count: 0, since: Date.now() });
+          const startedAt = typeof event.started_at === "number"
+            ? event.started_at * 1000 + serverOffsetRef.current
+            : undefined;
+          setStatus({ phase: "thinking", agent, count: 0, since: startedAt ?? Date.now() });
           setMessages((prev) => [
             ...prev,
             {
@@ -638,10 +650,7 @@ export function useChatSocket(initialThreadId: string) {
               internal: event.internal,
               text: event.internal ? "하위 작업 결과 취합" : event.text,
               agent,
-              at:
-                typeof event.started_at === "number"
-                  ? event.started_at * 1000 + serverOffsetRef.current
-                  : Date.now(),
+              at: startedAt,
             },
           ]);
           return;
@@ -654,7 +663,8 @@ export function useChatSocket(initialThreadId: string) {
           if (event.workspace) setWorkspace(event.workspace);
           if (event.workspace_name) setWorkspaceName(event.workspace_name);
           if (event.preferred_agent && isAgentName(event.preferred_agent)) setPreferredAgent(event.preferred_agent);
-          setWorkerBranch(event.worker_branch === true);
+          isWorkerBranch = event.worker_branch === true;
+          setWorkerBranch(isWorkerBranch);
           if (typeof event.server_now === "number") {
             serverOffsetRef.current = Date.now() - event.server_now * 1000;
           }
@@ -847,7 +857,9 @@ export function useChatSocket(initialThreadId: string) {
         }
 
         if (event.type === "subagent" && event.task) {
-          const task = event.task;
+          const task = typeof event.task.started_at === "number"
+            ? { ...event.task, startedAt: event.task.started_at * 1000 + serverOffsetRef.current }
+            : event.task;
           const current = planRef.current ?? { mode: "delegate", note: "", tasks: [] };
           const exists = current.tasks.some((item) => item.id === task.id);
           planRef.current = {
@@ -1003,48 +1015,16 @@ export function useChatSocket(initialThreadId: string) {
           return;
         }
 
-        if (event.type === "error") {
-          setStatus(null);
-          messageCountRef.current += 1;
+        if (event.type === "result" || event.type === "error" || event.type === "cancelled") {
           const agent = event.agent ?? pendingAgentRef.current;
-          const reason = /failed to authenticate|api error:\s*40[13]|일시정지/i.test(event.text || "")
-            ? "인증 오류로 요청을 완료하지 못했습니다."
-            : (event.text || "요청을 완료하지 못했습니다.");
-          setFailingAgents((prev) => ({ ...prev, [agent]: reason }));
-          setMessages((prev) => [...prev, { role: "agent", text: `⚠️ ${reason}`, agent }]);
-          agentMessageIndexRef.current = null;
-          setStreaming(false);
-          return;
-        }
-
-        if (event.type === "cancelled") {
-          setStatus(null);
-          const cancelledPlan = planRef.current;
-          if (cancelledPlan) {
-            const index = agentMessageIndexRef.current;
-            if (index === null) {
-              messageCountRef.current += 1;
-              setMessages((prev) => [...prev, {
-                role: "agent", text: "", agent: pendingAgentRef.current,
-                plan: cancelledPlan,
-              }]);
-            } else {
-              setMessages((prev) => prev.map((message, at) =>
-                at === index ? { ...message, plan: cancelledPlan } : message
-              ));
-            }
-          }
-          planRef.current = null;
-          setPlan(null);
-          agentMessageIndexRef.current = null;
-          setStreaming(false);
-          return;
-        }
-
-        if (event.type === "result") {
-          setTurnsFinished((count) => count + 1);
+          const reason = event.type !== "error" ? null
+            : /failed to authenticate|api error:\s*40[13]|일시정지/i.test(event.text || "")
+              ? "인증 오류로 요청을 완료하지 못했습니다."
+              : (event.text || "요청을 완료하지 못했습니다.");
+          if (reason) setFailingAgents((prev) => ({ ...prev, [agent]: reason }));
+          if (event.type === "result") setTurnsFinished((count) => count + 1);
           // It answered, so whatever it was is over.
-          if (event.agent) {
+          if (event.type === "result" && event.agent) {
             setFailingAgents((prev) => {
               if (!(event.agent! in prev)) return prev;
               const next = { ...prev };
@@ -1057,49 +1037,54 @@ export function useChatSocket(initialThreadId: string) {
           // reload, instead of vanishing with the next prompt.
           const index = agentMessageIndexRef.current;
           const finishedPlan = planRef.current;
+          const durationMs = event.duration_ms;
+          const finishedAt = Date.now();
           if (UNPRICED_AGENTS.has(event.agent ?? "")
             || finishedPlan?.tasks.some((task) => UNPRICED_AGENTS.has(task.agent ?? ""))) {
             setHasUnpricedUsage(true);
           }
           if (index !== null) {
-            // When it finished, on the reply itself: with the prompt's own
-            // time above it, the pair says how long the turn took long after
-            // the live counter is gone.
-            const finishedAt = Date.now();
             setMessages((prev) => {
               if (!prev[index]) return prev;
               const next = [...prev];
               next[index] = {
                 ...next[index],
                 at: finishedAt,
+                durationMs,
                 ...(finishedPlan ? { plan: finishedPlan } : {}),
               };
               return next;
             });
-          } else if (event.text || finishedPlan) {
+          } else if ((event.type === "result" && event.text) || finishedPlan) {
             // A worker branch streams as a subagent record rather than a lead
             // reply, so no agent message existed yet. Materialize the finished
             // record so the branch does not go blank when the live plan clears.
-            const blocks: MessageBlock[] = (finishedPlan?.tasks ?? []).flatMap((task) =>
+            const branchTasks = isWorkerBranch ? finishedPlan?.tasks ?? [] : [];
+            const blocks: MessageBlock[] = branchTasks.flatMap((task) =>
               task.blocks?.length
                 ? task.blocks
                 : (task.tools ?? []).map((tool) => ({ kind: "tool" as const, tool }))
             );
-            const text = event.text ?? finishedPlan?.tasks.map((task) => task.output ?? "").join("\n\n") ?? "";
+            const text = (event.type === "result" ? event.text : undefined)
+              ?? branchTasks.map((task) => task.output ?? "").join("\n\n");
             if (text && !blocks.some((block) => block.kind === "text" && block.text.includes(text))) {
               blocks.push({ kind: "text", text });
             }
-            if (blocks.length === 0 && text) blocks.push({ kind: "text", text });
             messageCountRef.current += 1;
             setMessages((prev) => [...prev, {
               role: "agent",
               text,
-              agent: event.agent ?? pendingAgentRef.current,
-              model: modelsRef.current[event.agent ?? pendingAgentRef.current],
+              agent,
+              model: modelsRef.current[agent],
               blocks,
               plan: finishedPlan ?? undefined,
-              at: Date.now(),
+              at: finishedAt,
+              durationMs,
             }]);
+          }
+          if (reason) {
+            messageCountRef.current += 1;
+            setMessages((prev) => [...prev, { role: "agent", text: `⚠️ ${reason}`, agent }]);
           }
           planRef.current = null;
           setPlan(null);
@@ -1110,7 +1095,7 @@ export function useChatSocket(initialThreadId: string) {
           setStreaming(false);
           // Server-side totals, not locally accumulated: they come from the
           // checkpointed graph state, so they stay right across reconnects.
-          setUsage({
+          if (event.type === "result") setUsage({
             totalCostUsd: event.total_cost_usd ?? 0,
             totalTokens: event.total_tokens ?? 0,
           });
@@ -1220,6 +1205,7 @@ export function useChatSocket(initialThreadId: string) {
       if (agentMessageIndexRef.current !== null) {
         agentMessageIndexRef.current += older.length;
       }
+      if (turnStartRef.current !== null) turnStartRef.current += older.length;
       setOlderCursor(page.oldestId);
       setHasOlderTurns(page.hasMore);
     } catch {

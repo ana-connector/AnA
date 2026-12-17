@@ -29,7 +29,7 @@ from collections import deque
 from typing import Awaitable, Callable, Optional
 
 from packages.governance.session import GateRegistry, GateSession
-from packages.orchestrator.timeline import TurnTimeline
+from packages.orchestrator.timeline import TurnTimeline, TurnTiming
 from apps.server.app.graph import CLI_INSTRUCTIONS_VERSION
 
 Sink = Callable[[dict], Awaitable[None]]
@@ -42,6 +42,16 @@ MAX_BUFFERED_FRAMES = 800
 # A frame of these types ends a turn. Its frames leave the replay buffer;
 # prompts for turns still queued stay until they have a recorded result.
 TURN_END_FRAMES = {"result", "error", "cancelled"}
+
+
+def _buffer_frame(buffer: list[dict], frame: dict) -> None:
+    if frame.get("type") == "prompt":
+        buffer.clear()
+    buffer.append(frame)
+    if len(buffer) > MAX_BUFFERED_FRAMES:
+        # Keep the original start even when a long turn overflows the buffer.
+        first = int(buffer[0].get("type") == "prompt")
+        del buffer[first : first + len(buffer) - MAX_BUFFERED_FRAMES]
 
 
 def background_turns_enabled() -> bool:
@@ -173,11 +183,9 @@ class TurnRunner:
                     self.task_states.pop(next(iter(self.task_states)))
 
     async def emit(self, frame: dict) -> None:
-        await self._record_tasks(frame)
         """Sends a frame to whoever is watching, and remembers it either way."""
-        self.buffer.append(frame)
-        if len(self.buffer) > MAX_BUFFERED_FRAMES:
-            del self.buffer[: len(self.buffer) - MAX_BUFFERED_FRAMES]
+        await self._record_tasks(frame)
+        _buffer_frame(self.buffer, frame)
         if frame.get("type") in TURN_END_FRAMES:
             # The finished turn is in history. Prompts still in the queue are
             # not there yet, so keep them for a tab that reconnects between
@@ -258,12 +266,8 @@ class TurnRunner:
                 self._accepted_ids.discard(self._accepted_order[0])
             self._accepted_order.append(client_id)
             self._accepted_ids.add(client_id)
-        # Recorded, not sent: the client that typed it already shows it, and a
-        # client that attaches later needs it to have something to put the
-        # streaming reply under.
-        # started_at travels with it so a client that was not here when the
-        # prompt was sent still shows the time it was sent, not the time it
-        # happened to reconnect.
+        # The queue records submission time; the prompt frame records when
+        # the work actually starts.
         self._idle_since = None
         await self.queue.put((prompt, agent, plan_mode, client_id or uuid.uuid4().hex, time.time(), internal, tier))
         await self.broadcast_queue()
@@ -370,6 +374,9 @@ class TurnRunner:
                 stream_mode="custom",
             ):
                 had_error = had_error or event.get("type") == "error" or bool(event.get("is_error"))
+                timing = self.config["configurable"].get("turn_timing")
+                if timing is not None and event.get("type") in TURN_END_FRAMES and "duration_ms" not in event:
+                    event = {**event, "duration_ms": timing.finish()}
                 await self.emit(event)
             if getattr(self.gate_session, "project", None) is not None and not had_error:
                 await self.gate_session.project.acknowledge()
@@ -381,9 +388,12 @@ class TurnRunner:
     async def _relay(self) -> None:
         try:
             while not self.closed:
-                prompt, agent, plan_mode, ident, started, internal, tier = await self.queue.get()
+                prompt, agent, plan_mode, ident, _queued_at, internal, tier = await self.queue.get()
+                timing = TurnTiming()
                 self.client_id = ident
-                self.config["configurable"].update(client_id=ident, internal_turn=internal, tier=tier)
+                self.config["configurable"].update(
+                    client_id=ident, internal_turn=internal, tier=tier, turn_timing=timing,
+                )
                 self.gate_session.reporting_delegations = internal
                 # Each turn is its own task so a cancel can stop that one turn
                 # without killing the relay.
@@ -398,7 +408,7 @@ class TurnRunner:
                 # So an audit row names the CLI that actually made the call.
                 self.gate_session.current_agent = agent
                 await self.emit({"type": "prompt", "text": prompt, "agent": agent,
-                                 "client_id": ident, "started_at": started,
+                                 "client_id": ident, "started_at": timing.started_at,
                                  **({"internal": True} if internal else {})})
                 await self.broadcast_queue()
                 started_event.set()
@@ -419,6 +429,7 @@ class TurnRunner:
                     await self.emit(
                         {
                             "type": "cancelled",
+                            "duration_ms": timing.finish(),
                             "text": "",
                             "session_id": None,
                             "is_error": False,
@@ -429,6 +440,7 @@ class TurnRunner:
                     await self.emit(
                         {
                             "type": "error",
+                            "duration_ms": timing.finish(),
                             "text": str(exc),
                             "session_id": None,
                             "is_error": True,
@@ -440,6 +452,7 @@ class TurnRunner:
                         self.current_turn_task.cancel()
                     self.current_turn_task = None
                     self.current_turn_agent = None
+                    self.config["configurable"].pop("turn_timing", None)
                     self.gate_session.reporting_delegations = False
                     if not self.busy and not self.sinks:
                         self._idle_since = time.monotonic()
@@ -518,9 +531,7 @@ class RunnerRegistry:
     async def publish_external(self, thread_id: str, frame: dict) -> None:
         """Show a delegated worker in its branch conversation as it runs."""
         frames = self.external_frames.setdefault(thread_id, [])
-        frames.append(frame)
-        if len(frames) > MAX_BUFFERED_FRAMES:
-            del frames[:len(frames) - MAX_BUFFERED_FRAMES]
+        _buffer_frame(frames, frame)
         runner = self.get(thread_id)
         if runner is not None:
             await runner.emit(frame)
