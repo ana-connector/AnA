@@ -116,7 +116,8 @@ scripts/e2e-stack.sh check
 
 `test_github_import.py` (개발 전용 `/ui-harness/github`, GitHub API 대역)
 
-- 내 저장소 선택, 브랜치 변경, 자동 이름과 직접 입력한 이름 보존, 기존 워크스페이스 열기.
+- 시작 화면과 사이드바 추가 창의 GitHub URL 입력, 내 저장소 선택, 브랜치 변경, 자동 이름과 직접 입력한 이름 보존, 기존 워크스페이스 열기.
+- 데스크톱·모바일 추가 창, 입력 ID 중복 방지, 아이콘 위치 정렬, hover chevron 전환과 브랜치 펼침.
 - 토큰이 없는 공개 저장소 입력, 복제 요청의 브랜치와 재사용 옵션.
 - React Bits Call Chip·Lattice Loader·Thought Line, 도구 상세 창과 완료 전환.
 - 320px·390px·1280px 줄바꿈, 입력창 하단 효과 범위와 사각형 아이콘.

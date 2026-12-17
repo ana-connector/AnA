@@ -15,7 +15,8 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 
 type Workspace = Pick<WorkspaceSummary, "id" | "name" | "path" | "icon">;
 
-export function WorkspaceCreateForm({ onCreated, onOpen }: {
+export function WorkspaceCreateForm({ onCreated, onOpen, idPrefix = "start" }: {
+  idPrefix?: string;
   onCreated: (workspace: Workspace) => void;
   onOpen: (workspace: Workspace) => void;
 }) {
@@ -159,8 +160,8 @@ export function WorkspaceCreateForm({ onCreated, onOpen }: {
         </Tabs>
         {mode === "github" && <>
           <Field>
-            <FieldLabel htmlFor="start-clone">GitHub 저장소 주소</FieldLabel>
-            <Input id="start-clone" value={url} disabled={creating} onChange={(event) => {
+            <FieldLabel htmlFor={`${idPrefix}-clone`}>GitHub 저장소 주소</FieldLabel>
+            <Input id={`${idPrefix}-clone`} value={url} disabled={creating} onChange={(event) => {
               setUrl(event.target.value);
               setChecking(false);
               setDetails(null);
@@ -198,11 +199,11 @@ export function WorkspaceCreateForm({ onCreated, onOpen }: {
             {nextPage && <Button type="button" variant="outline" size="sm" disabled={loadingRepos || creating} onClick={() => void loadRepositories(nextPage)}>저장소 더 보기</Button>}
           </Field>
           <Field>
-            <FieldLabel htmlFor="start-branch">브랜치</FieldLabel>
+            <FieldLabel htmlFor={`${idPrefix}-branch`}>브랜치</FieldLabel>
             {details && !details.empty ? <Select value={branch} onValueChange={(value) => setBranch(value ?? "")} disabled={creating}>
-              <SelectTrigger id="start-branch" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectTrigger id={`${idPrefix}-branch`} className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent><SelectGroup>{branches.map((value) => <SelectItem key={value} value={value}>{value}{value === details.default_branch ? " (기본)" : ""}</SelectItem>)}</SelectGroup></SelectContent>
-            </Select> : <Input id="start-branch" value={branch} disabled={creating || details?.empty} onChange={(event) => setBranch(event.target.value)} placeholder={details?.empty ? "빈 저장소" : "기본 브랜치 사용"} />}
+            </Select> : <Input id={`${idPrefix}-branch`} value={branch} disabled={creating || details?.empty} onChange={(event) => setBranch(event.target.value)} placeholder={details?.empty ? "빈 저장소" : "기본 브랜치 사용"} />}
             {details?.next_page && <Button type="button" variant="outline" size="sm" disabled={checking || creating} onClick={() => void moreBranches()}>브랜치 더 보기</Button>}
             {details?.existing.map((workspace) => <div key={workspace.id} className="flex min-w-0 items-center gap-2 text-sm">
               <span className="min-w-0 flex-1 wrap-anywhere">이미 등록됨 · {workspace.name}{workspace.branch ? ` · ${workspace.branch}` : ""}</span>
@@ -211,12 +212,12 @@ export function WorkspaceCreateForm({ onCreated, onOpen }: {
           </Field>
         </>}
         <Field>
-          <FieldLabel htmlFor="start-name">이름</FieldLabel>
-          <Input id="start-name" value={name} disabled={creating} onChange={(event) => setName(event.target.value)} placeholder="내 프로젝트" />
+          <FieldLabel htmlFor={`${idPrefix}-name`}>이름</FieldLabel>
+          <Input id={`${idPrefix}-name`} value={name} disabled={creating} onChange={(event) => setName(event.target.value)} placeholder="내 프로젝트" />
         </Field>
         <Field>
-          <FieldLabel htmlFor="start-path">폴더 (선택)</FieldLabel>
-          <Input id="start-path" value={path} disabled={creating} onChange={(event) => setPath(event.target.value)} placeholder="/home/hello/projects/foo" />
+          <FieldLabel htmlFor={`${idPrefix}-path`}>폴더 (선택)</FieldLabel>
+          <Input id={`${idPrefix}-path`} value={path} disabled={creating} onChange={(event) => setPath(event.target.value)} placeholder="/home/hello/projects/foo" />
           <FieldDescription>{mode === "github" ? "비우면 저장소 이름으로 새 폴더를 만듭니다. 다른 복제본이 필요하면 새 폴더의 절대 경로를 입력하세요." : "비우면 워크스페이스 루트에 만듭니다. 기존 폴더를 입력하면 그대로 사용합니다."}</FieldDescription>
         </Field>
         {error && <FieldDescription role="alert" className="text-destructive">{error}</FieldDescription>}

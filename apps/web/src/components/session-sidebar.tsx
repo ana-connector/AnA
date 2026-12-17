@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useTheme } from "next-themes";
 import {
@@ -18,20 +18,17 @@ import {
   TerminalIcon,
 } from "lucide-react";
 import {
-  createWorkspace,
   fetchWorkspaceCapabilities,
   type WorkspaceSummary,
 } from "@/lib/api";
-import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Logo } from "@/components/logo";
 import { useTabs } from "@/components/tabs";
 import { WorkspaceIcon } from "@/components/workspace-icon";
+import { WorkspaceCreateForm } from "@/components/workspace-create-form";
 import { WorkspaceEditor } from "@/components/workspace-editor";
 import { refreshWorkspaces, useWorkspaces } from "@/hooks/use-workspaces";
 import { publishWorkspaceChange } from "@/lib/workspace-changes";
@@ -71,14 +68,10 @@ export function SessionSidebar() {
   const { resolvedTheme, setTheme } = useTheme();
   const [selfWorkspaceId, setSelfWorkspaceId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [name, setName] = useState("");
-  const [path, setPath] = useState("");
-  const [error, setError] = useState<string | null>(null);
 
   const editing = workspaces?.find((item) => item.id === editingId);
   const selected = workspaces?.find((item) => item.id === workspaceId);
@@ -123,24 +116,10 @@ export function SessionSidebar() {
   const archived = projects.filter((item) => item.archived);
   const archiveExpanded = archiveOpen || archived.some((item) => item.id === projectId);
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!name.trim() || creating) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const created = await createWorkspace(name, path);
-      setName("");
-      setPath("");
-      setAdding(false);
-      setOpenMobile(false);
-      publishWorkspaceChange({ list: true });
-      openTab(href(created.id), { title: created.name });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setCreating(false);
-    }
+  const openAddedWorkspace = (workspace: Pick<WorkspaceSummary, "id" | "name" | "path" | "icon">) => {
+    setAdding(false);
+    setOpenMobile(false);
+    openTab(href(workspace.id), { title: workspace.name, icon: workspace.icon });
   };
 
   const afterDelete = async (deletedId: string) => {
@@ -159,14 +138,15 @@ export function SessionSidebar() {
     const branches = visible.filter((item) => item.parent_id === project.id);
     const showBranches = Boolean(filter.trim()) || (expanded[project.id] ?? project.id === projectId);
     return <SidebarMenu key={project.id}>
-      <SidebarMenuItem className="flex items-center">
-        {branches.length > 0 ? (
-          <button type="button" aria-label={`${project.name} 브랜치`} aria-expanded={showBranches}
-            className="workbench-touch grid size-7 shrink-0 place-items-center rounded text-muted-foreground hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => setExpanded((value) => ({ ...value, [project.id]: !showBranches }))}>
-            <ChevronDownIcon className={cn("size-3.5 transition-transform", !showBranches && "-rotate-90")} />
-          </button>
-        ) : <div className="w-7 shrink-0" />}
+      <SidebarMenuItem className="group/project flex items-center">
+        <button type="button" aria-label={`${project.name} 브랜치`} aria-expanded={showBranches}
+          className="workbench-touch relative grid size-7 shrink-0 place-items-center rounded text-muted-foreground hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setExpanded((value) => ({ ...value, [project.id]: !showBranches }))}>
+          <span data-project-icon aria-hidden="true" className="grid size-4 place-items-center group-hover/project:opacity-0 group-focus-within/project:opacity-0">
+            <WorkspaceIcon icon={project.icon} />
+          </span>
+          <ChevronDownIcon aria-hidden="true" className={cn("absolute size-3.5 opacity-0 group-hover/project:opacity-100 group-focus-within/project:opacity-100 motion-safe:transition-transform", !showBranches && "-rotate-90")} />
+        </button>
         <SidebarMenuButton
           isActive={!project.archived && current?.id === project.id}
           aria-current={!project.archived && current?.id === project.id ? "page" : undefined}
@@ -176,7 +156,6 @@ export function SessionSidebar() {
           }}
           title={project.path}
         >
-          <WorkspaceIcon icon={project.icon} className="size-4 shrink-0" />
           <span className="truncate">{project.name}</span>
         </SidebarMenuButton>
         <SidebarMenuAction showOnHover aria-label={`${project.name} 설정`} title="프로젝트 설정" onClick={() => setEditingId(project.id)}>
@@ -375,43 +354,16 @@ export function SessionSidebar() {
     </Sidebar>
 
     <Dialog open={adding} onOpenChange={setAdding}>
-      <DialogContent>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
         <DialogHeader><DialogTitle>워크스페이스 추가</DialogTitle></DialogHeader>
-        <form onSubmit={submit}>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="ws-name">이름</FieldLabel>
-              <Input
-                id="ws-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="내 프로젝트"
-                autoFocus
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="ws-path">폴더 (선택)</FieldLabel>
-              <Input
-                id="ws-path"
-                value={path}
-                onChange={(e) => setPath(e.target.value)}
-                placeholder="/home/hello/projects/foo"
-              />
-              <FieldDescription>
-                비우면 워크스페이스 루트 아래에 새로 만듭니다. 기존 폴더를 적으면 그대로 사용합니다.
-              </FieldDescription>
-            </Field>
-            {error && <FieldDescription className="text-destructive">{error}</FieldDescription>}
-            <Field orientation="horizontal">
-              <Button type="submit" size="sm" disabled={creating || !name.trim()}>
-                {creating ? "만드는 중…" : "만들기"}
-              </Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setAdding(false)}>
-                취소
-              </Button>
-            </Field>
-          </FieldGroup>
-        </form>
+        <WorkspaceCreateForm
+          idPrefix="ws"
+          onOpen={openAddedWorkspace}
+          onCreated={(workspace) => {
+            publishWorkspaceChange({ list: true });
+            openAddedWorkspace(workspace);
+          }}
+        />
       </DialogContent>
     </Dialog>
 

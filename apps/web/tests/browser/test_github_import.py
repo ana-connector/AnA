@@ -65,5 +65,55 @@ with sync_playwright() as p:
     page.locator('#start-clone').fill('https://github.com/owner/demo')
     expect(page.locator('#start-name')).to_have_value('demo')
     expect(page.get_by_role('button',name='기존 워크스페이스 열기')).to_be_visible()
+    # Exercise the sidebar entry point as well as the start-page form.
+    page.set_viewport_size(dict(width=1280,height=1000))
+    page.goto(os.environ.get('ANA_E2E_WEB', 'http://127.0.0.1:3211'),wait_until='networkidle')
+    page.get_by_role('button',name='워크스페이스 추가',exact=True).click()
+    dialog = page.get_by_role('dialog',name='워크스페이스 추가')
+    dialog.get_by_role('tab',name='GitHub 저장소').click()
+    dialog.get_by_role('textbox',name='GitHub 저장소 주소').fill('https://github.com/owner/demo')
+    expect(page.locator('#ws-name')).to_have_value('demo')
+    expect(dialog.get_by_role('button',name='기존 워크스페이스 열기')).to_be_visible()
+    page.locator('#ws-branch').click()
+    page.get_by_role('option',name='feature',exact=True).click()
+    page.route('**/workspaces',lambda route: route.fulfill(status=409,json={'detail':'fixture clone failure'}) if route.request.method == 'POST' else route.fulfill(json={'workspaces':[]}))
+    submitted=[]
+    page.on('request',lambda request: submitted.append(request.post_data_json) if request.method=='POST' and request.url.endswith('/workspaces') else None)
+    dialog.get_by_role('button',name='만들고 열기').click()
+    expect(dialog.get_by_role('alert')).to_contain_text('fixture clone failure')
+    assert submitted[-1]['clone_url']=='https://github.com/owner/demo'
+    assert submitted[-1]['branch']=='feature'
+    assert page.locator('#start-name').count()==1 and page.locator('#ws-name').count()==1
+    page.keyboard.press('Escape')
+    expect(dialog).not_to_be_visible()
+    page.set_viewport_size(dict(width=390,height=844))
+    page.get_by_role('button',name='프로젝트 목록 열기 또는 닫기').first.click()
+    page.get_by_role('button',name='워크스페이스 추가',exact=True).click()
+    dialog.get_by_role('tab',name='GitHub 저장소').click()
+    expect(page.locator('#ws-clone')).to_be_visible()
+    assert dialog.evaluate('(e)=>e.scrollWidth <= e.clientWidth')
+    assert not errors,errors
+    # The project icon occupies the disclosure slot, including empty icons.
+    page.set_viewport_size(dict(width=1280,height=1000))
+    projects=[dict(id='project',name='Icon project',path='/tmp/project',icon='🧩',branch='',parent_id=None,archived=False),dict(id='blank',name='Blank project',path='/tmp/blank',icon='',branch='',parent_id=None,archived=False),dict(id='child',name='Feature child',path='/tmp/child',icon='',branch='feature',parent_id='project',archived=False)]
+    page.route('**/workspaces',lambda route: route.fulfill(json={'workspaces':projects}))
+    page.goto(os.environ.get('ANA_E2E_WEB', 'http://127.0.0.1:3211')+'/ui-harness/github',wait_until='networkidle')
+    disclosure=page.get_by_role('button',name='Icon project 브랜치',exact=True)
+    blank=page.get_by_role('button',name='Blank project 브랜치',exact=True)
+    page.mouse.move(1000,10)
+    expect(disclosure.locator('[data-project-icon]')).to_have_css('opacity','1')
+    expect(disclosure.locator('svg')).to_have_css('opacity','0')
+    expect(blank.locator('[data-project-icon]')).to_have_css('width','16px')
+    icon_label=page.get_by_role('button',name='Icon project',exact=True)
+    blank_label=page.get_by_role('button',name='Blank project',exact=True)
+    assert abs(icon_label.bounding_box()['x']-blank_label.bounding_box()['x'])<1
+    icon_label.hover()
+    expect(disclosure.locator('[data-project-icon]')).to_have_css('opacity','0')
+    expect(disclosure.locator('svg')).to_have_css('opacity','1')
+    disclosure.click()
+    expect(page.get_by_role('button',name='Feature child',exact=True)).to_be_visible()
+    disclosure.click()
+    expect(page.get_by_role('button',name='Feature child',exact=True)).not_to_be_visible()
+    assert not errors,errors
     browser.close()
-print('PASS GitHub selection, branch, auto-name, existing open, create payload, all React Bits components, details dialog, completed state, mobile wrapping, bottom-only glow, square icon')
+print('PASS GitHub selection, branch, auto-name, existing open, create payload, all React Bits components, details dialog, completed state, mobile wrapping, bottom-only glow, square icon, desktop/mobile sidebar GitHub dialog, icon disclosure hover and branch toggle')
