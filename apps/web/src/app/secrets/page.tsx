@@ -42,6 +42,37 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PageShell } from "@/components/page-shell";
 import KeyReveal from "@/components/react-bits/KeyReveal";
 
+function SecretValue({ row }: { row: SecretRow }) {
+  const [state, setState] = useState<{ value: string; loading: boolean; error: string | null }>({ value: "", loading: true, error: null });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void revealSecret(row.scope, row.name, controller.signal).then(
+      (value) => { if (!controller.signal.aborted) setState({ value, loading: false, error: null }); },
+      (cause) => {
+        if (controller.signal.aborted) return;
+        const status = cause instanceof ApiError ? cause.status : 0;
+        setState({ value: "", loading: false, error: status === 409
+          ? "암호화 키가 바뀌었거나 없어졌습니다. 값을 다시 저장하세요."
+          : status === 404 ? "시크릿이 삭제됐습니다." : "값을 불러오지 못했습니다." });
+      },
+    );
+    return () => controller.abort();
+  }, [row.scope, row.name, attempt]);
+  return <div className="flex flex-col gap-2" aria-busy={state.loading}>
+    <KeyReveal value={state.value} label={row.name} mode="hold" hideAfter={5000}
+      disabled={state.loading || Boolean(state.error)} background="var(--card)" color="var(--card-foreground)"
+      onCopyError={() => notify.error("복사하지 못했습니다")} />
+    {state.loading && <span role="status" className="text-xs text-muted-foreground">불러오는 중…</span>}
+    {state.error && <div className="flex items-center gap-2">
+      <span role="alert" className="text-xs text-destructive">{state.error}</span>
+      <Button type="button" size="sm" variant="outline" onClick={() => {
+        setState({ value: "", loading: true, error: null }); setAttempt((value) => value + 1);
+      }}>다시 시도</Button>
+    </div>}
+  </div>;
+}
+
 export default function SecretsPage() {
   const [secrets, setSecrets] = useState<SecretRow[] | null>(null);
   const [name, setName] = useState("");
@@ -49,8 +80,6 @@ export default function SecretsPage() {
   const [scope, setScope] = useState("global");
   const [error, setError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<SecretRow | null>(null);
-  const [revealed, setRevealed] = useState<{ key: string; value: string } | null>(null);
-  const [revealLoading, setRevealLoading] = useState<string | null>(null);
   // Whether what is stored here survives a restart. It does not when
   // ANA_SECRET_KEY is unset: the cipher takes a random key per process.
   const [keyPersistent, setKeyPersistent] = useState(true);
@@ -108,7 +137,6 @@ export default function SecretsPage() {
 
   const remove = async (row: SecretRow) => {
     setPendingDelete(null);
-    setRevealed(null);
     try {
       await deleteSecret(row.scope, row.name);
       notify.success(`${row.name} 삭제됨`);
@@ -116,23 +144,6 @@ export default function SecretsPage() {
       notify.error("삭제하지 못했습니다", cause instanceof Error ? cause.message : String(cause));
     }
     void refresh();
-  };
-
-  const reveal = async (row: SecretRow) => {
-    const key = `${row.scope}/${row.name}`;
-    setRevealed(null);
-    setRevealLoading(key);
-    try {
-      const secretValue = await revealSecret(row.scope, row.name);
-      setRevealed({ key, value: secretValue });
-    } catch (cause) {
-      const status = cause instanceof ApiError ? cause.status : 0;
-      notify.error("값을 볼 수 없습니다", status === 409
-        ? "암호화 키가 바뀌었거나 없어졌습니다. 값을 다시 저장하세요."
-        : status === 404 ? "시크릿이 삭제됐습니다." : "요청에 실패했습니다.");
-    } finally {
-      setRevealLoading(null);
-    }
   };
 
   const invalidName = name.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
@@ -259,13 +270,7 @@ export default function SecretsPage() {
                   <Badge variant="secondary">{row.scope}</Badge>
                 </TableCell>
                 <TableCell>
-                  {revealed?.key === `${row.scope}/${row.name}` ? (
-                    <KeyReveal value={revealed.value} label={row.name} onCopyError={() => notify.error("복사하지 못했습니다")} />
-                  ) : (
-                    <Button size="sm" variant="outline" disabled={revealLoading !== null} onClick={() => void reveal(row)}>
-                      {revealLoading === `${row.scope}/${row.name}` ? "불러오는 중" : "값 불러오기"}
-                    </Button>
-                  )}
+                  <SecretValue key={`${row.scope}/${row.name}/${row.updated_at}`} row={row} />
                 </TableCell>
                 <TableCell className="text-muted-foreground">
                   <Tooltip>

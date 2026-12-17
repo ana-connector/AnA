@@ -245,7 +245,6 @@ export function Composer({
           background="var(--card)"
           color="var(--card-foreground)"
           menuBackground="var(--popover)"
-          sparkColor="var(--primary)"
           sparkEffect
           maxRows={5}
         />

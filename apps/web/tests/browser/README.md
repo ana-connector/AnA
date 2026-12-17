@@ -121,8 +121,18 @@ scripts/e2e-stack.sh check
 - 토큰이 없는 공개 저장소 입력, 복제 요청의 브랜치와 재사용 옵션.
 - React Bits Call Chip·Lattice Loader·Thought Line, 도구 상세 창과 완료 전환.
 - 접힌 작업 목록에서 명령어 요약은 숨기고 생각 표시는 유지.
-- 320px·390px·1280px 줄바꿈, 입력창 하단 효과 범위와 사각형 아이콘.
+- 320px·390px·1280px 줄바꿈, Max 전용 공식 하단 효과·Extra 전환·다시 켜기와 사각형 아이콘.
 
 ```bash
 ANA_E2E_WEB=http://127.0.0.1:3211 python3 apps/web/tests/browser/test_github_import.py
+```
+
+`test_key_reveal.py` (시크릿 API 대역)
+
+- 값 불러오기 버튼 없이 모든 행의 값을 자동으로 준비하고 각 행을 독립적으로 표시·복사.
+- 공식 Key Reveal의 마우스·키보드 hold, blur 시 숨김, 클립보드 복사.
+- 시크릿 값을 localStorage·sessionStorage에 저장하지 않음.
+
+```bash
+ANA_E2E_WEB=http://127.0.0.1:3211 python3 apps/web/tests/browser/test_key_reveal.py
 ```

@@ -329,8 +329,18 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const effortIndex = selectedIndex >= 0 ? selectedIndex : Math.max(0, defaultIndex);
   const level = efforts[effortIndex] ?? '';
   const fraction = effortIndex / Math.max(1, efforts.length - 1);
-  const sparkIndex = efforts.includes('Extra') ? efforts.indexOf('Extra') : Math.max(0, efforts.length - 1);
-  const maxed = efforts.length > 1 && effortIndex >= sparkIndex;
+  const maxed = efforts.length > 1 && effortIndex === efforts.length - 1;
+
+  const [illuminated, setIlluminated] = useState(maxed);
+  useEffect(() => {
+    if (illuminated === maxed) return;
+    if (maxed || reduce) {
+      setIlluminated(maxed);
+      return;
+    }
+    const timer = setTimeout(() => setIlluminated(false), LIGHT_DURATION);
+    return () => clearTimeout(timer);
+  }, [illuminated, maxed, reduce]);
 
   const focusInput = () => inputRef.current?.focus({ preventScroll: true });
   const closeMenus = useCallback(() => {
@@ -402,7 +412,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   useEffect(() => {
     const canvas = lightRef.current;
-    if (!canvas || !maxed || !sparkEffect || reduce) return;
+    if (!canvas || !illuminated || !sparkEffect) return;
     const gl = canvas.getContext('webgl2', { premultipliedAlpha: false, antialias: false, depth: false });
     if (!gl) return;
     const still = reduce || sparkBoost <= 0;
@@ -480,7 +490,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       gl.useProgram(null);
       gl.deleteProgram(program);
     };
-  }, [maxed, reduce, sparkEffect, sparkBoost, sparkColor]);
+  }, [illuminated, reduce, sparkEffect, sparkBoost, sparkColor]);
 
   const setEffort = (i: number) => {
     const next = Math.max(0, Math.min(efforts.length - 1, i));

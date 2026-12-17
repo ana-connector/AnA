@@ -140,14 +140,16 @@ export function SessionSidebar() {
     const branches = visible.filter((item) => item.parent_id === project.id);
     const showBranches = Boolean(filter.trim()) || (expanded[project.id] ?? project.id === projectId);
     return <SidebarMenu key={project.id}>
-      <SidebarMenuItem className="group/project flex items-center">
+      <SidebarMenuItem className="flex items-center">
+        <div data-project-target data-active={!project.archived && current?.id === project.id}
+          className="group/project flex min-w-0 flex-1 items-center rounded-md hover:bg-sidebar-accent data-[active=true]:bg-sidebar-accent">
         <button type="button" aria-label={`${project.name} 브랜치`} aria-expanded={showBranches}
-          className="workbench-touch relative grid size-7 shrink-0 place-items-center rounded text-muted-foreground hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
+          className="group/disclosure workbench-touch relative grid size-7 shrink-0 place-items-center rounded text-muted-foreground hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => setExpanded((value) => ({ ...value, [project.id]: !showBranches }))}>
-          <span data-project-icon aria-hidden="true" className="grid size-4 place-items-center group-hover/project:opacity-0 group-focus-within/project:opacity-0">
+          <span data-project-icon aria-hidden="true" className="grid size-4 place-items-center group-hover/project:opacity-0 group-focus-visible/disclosure:opacity-0">
             <WorkspaceIcon icon={project.icon} />
           </span>
-          <ChevronDownIcon aria-hidden="true" className={cn("absolute size-3.5 opacity-0 group-hover/project:opacity-100 group-focus-within/project:opacity-100 motion-safe:transition-transform", !showBranches && "-rotate-90")} />
+          <ChevronDownIcon aria-hidden="true" className={cn("absolute size-3.5 opacity-0 group-hover/project:opacity-100 group-focus-visible/disclosure:opacity-100 motion-safe:transition-transform", !showBranches && "-rotate-90")} />
         </button>
         <SidebarMenuButton
           isActive={!project.archived && current?.id === project.id}
@@ -160,6 +162,7 @@ export function SessionSidebar() {
         >
           <span className="truncate">{project.name}</span>
         </SidebarMenuButton>
+        </div>
         <SidebarMenuAction showOnHover aria-label={`${project.name} 설정`} title="프로젝트 설정" onClick={() => setEditingId(project.id)}>
           <SettingsIcon strokeWidth={1.5} />
         </SidebarMenuAction>

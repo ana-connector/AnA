@@ -59,9 +59,25 @@ with sync_playwright() as p:
         assert marker['x'] + marker['width'] <= width
         light=page.locator('.prompt-bar__light').bounding_box()
         field=page.locator('.prompt-bar__field').bounding_box()
-        assert light['height'] <= 34 and light['y'] >= field['y']+field['height']*.65
+        assert light['height'] == 100
+        assert abs(light['y']+light['height']-field['y']-field['height']) < 1
+        assert page.locator('.prompt-bar__field').evaluate('(e)=>getComputedStyle(e).backgroundColor')=='rgb(25, 25, 27)'
     page.set_viewport_size(dict(width=390,height=1000))
     page.locator('.prompt-bar__field').screenshot(path='/tmp/ana-prompt-fixed.png')
+    # The official effect is Max-only; dropping a tier fades it out before teardown.
+    light_canvas=page.locator('.prompt-bar__light')
+    expect(light_canvas).to_have_attribute('data-on','')
+    page.get_by_role('button',name='단계 선택 · Max',exact=True).click()
+    slider=page.get_by_role('slider',name='라우팅 단계')
+    slider.press('ArrowLeft')
+    expect(slider).to_have_attribute('aria-valuetext','Extra')
+    expect(light_canvas).not_to_have_attribute('data-on','')
+    expect(light_canvas).to_have_css('opacity','0')
+    slider.press('End')
+    expect(slider).to_have_attribute('aria-valuetext','Max')
+    expect(light_canvas).to_have_attribute('data-on','')
+    slider.press('Escape')
+    expect(light_canvas).to_have_css('opacity','1')
     assert page.locator('img[src^="data:image/svg+xml"]').evaluate('(e)=>getComputedStyle(e).borderRadius')=='0px'
     assert not errors,errors
     # Public URL imports remain available when no personal token is configured.
@@ -121,6 +137,23 @@ with sync_playwright() as p:
     expect(page.get_by_role('button',name='Feature child',exact=True)).to_be_visible()
     disclosure.click()
     expect(page.get_by_role('button',name='Feature child',exact=True)).not_to_be_visible()
+    page.mouse.move(1000,10)
+    expect(disclosure.locator('[data-project-icon]')).to_have_css('opacity','1')
+    page.get_by_role('button',name='Icon project 설정',exact=True).hover()
+    expect(disclosure.locator('[data-project-icon]')).to_have_css('opacity','1')
+    # A selected project keeps its icon after pointer focus leaves the row.
+    page.evaluate("sessionStorage.setItem('ana_tabs', JSON.stringify({lastWorkspaceId:'project'}))")
+    page.reload(wait_until='networkidle')
+    page.mouse.move(1000,10)
+    expect(disclosure.locator('[data-project-icon]')).to_have_css('opacity','1')
+    target=page.locator('[data-project-target]').filter(has=disclosure)
+    expect(target).to_have_attribute('data-active','true')
+    target.hover()
+    expect(disclosure.locator('svg')).to_have_css('opacity','1')
+    disclosure.hover()
+    expect(disclosure.locator('svg')).to_have_css('opacity','1')
+    page.mouse.move(1000,10)
+    expect(disclosure.locator('[data-project-icon]')).to_have_css('opacity','1')
     archived_project=dict(id='archived',name='Archived project',path='/tmp/archived',icon='',branch='',parent_id=None,archived=True)
     archived_child=dict(id='archived-child',name='Archived child',path='/tmp/archived-child',icon='',branch='feature',parent_id='archived',archived=False)
     page.route('**/workspaces',lambda route: route.fulfill(json={'workspaces':projects+[archived_project,archived_child]}))
