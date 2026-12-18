@@ -26,3 +26,29 @@ export function clearSentChatDraft(sessionId: string, sent: string): void {
     if (readChatDraft(sessionId) === sent) writeChatDraft(sessionId, "");
   } catch { /* Storage may be unavailable. */ }
 }
+
+const STAGED_DRAFT = "ana:staged-chat-draft";
+
+function chatDraftWindow() {
+  try {
+    if (window.parent.location.origin === window.location.origin) return window.parent;
+  } catch { /* An external parent cannot access chat drafts. */ }
+  return window;
+}
+
+export function stageChatDraft(sessionId: string, prompt: string) {
+  const draft = [readChatDraft(sessionId), prompt].filter(Boolean).join("\n\n");
+  writeChatDraft(sessionId, draft);
+  if (readChatDraft(sessionId) !== draft) return false;
+  chatDraftWindow().dispatchEvent(new CustomEvent(STAGED_DRAFT, { detail: sessionId }));
+  return true;
+}
+
+export function subscribeStagedChatDraft(sessionId: string, notify: (draft: string) => void) {
+  const host = chatDraftWindow();
+  const update = (event: Event) => {
+    if ((event as CustomEvent).detail === sessionId) notify(readChatDraft(sessionId));
+  };
+  host.addEventListener(STAGED_DRAFT, update);
+  return () => host.removeEventListener(STAGED_DRAFT, update);
+}

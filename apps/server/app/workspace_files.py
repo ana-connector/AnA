@@ -2,8 +2,12 @@
 
 import hashlib
 import mimetypes
+import os
+import re
+import stat
 import subprocess
 import time
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -175,13 +179,11 @@ async def git_history(request: Request, workspace_id: str) -> dict:
     return {"commits": commits, "empty": not commits}
 
 
-@router.get("/content")
-async def read_file(request: Request, workspace_id: str, path: str) -> dict:
-    _, target = await _location(request, workspace_id, path)
+def _editable_file(target: Path) -> tuple[bytes, str]:
     if not target.is_file():
         raise HTTPException(404, "file not found")
-    if target.stat().st_size > MAX_TEXT_BYTES:
-        raise HTTPException(413, "file is too large to edit")
+    if target.suffix.lower() == ".pdf":
+        raise HTTPException(415, "PDF file cannot be edited")
     with target.open("rb") as stream:
         data = stream.read(MAX_TEXT_BYTES + 1)
     if len(data) > MAX_TEXT_BYTES:
@@ -192,6 +194,13 @@ async def read_file(request: Request, workspace_id: str, path: str) -> dict:
         raise HTTPException(415, "binary file cannot be edited") from exc
     if "\x00" in content:
         raise HTTPException(415, "binary file cannot be edited")
+    return data, content
+
+
+@router.get("/content")
+async def read_file(request: Request, workspace_id: str, path: str) -> dict:
+    _, target = await _location(request, workspace_id, path)
+    data, content = _editable_file(target)
     return {"content": content, "revision": hashlib.sha256(data).hexdigest()}
 
 
@@ -201,14 +210,22 @@ async def preview_file(request: Request, workspace_id: str, path: str) -> FileRe
     if not target.is_file():
         raise HTTPException(404, "file not found")
     mime, _ = mimetypes.guess_type(target.name)
-    if mime not in {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/svg+xml"}:
+    pdf = mime == "application/pdf" and target.suffix.lower() == ".pdf"
+    if not pdf and mime not in {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/svg+xml"}:
         raise HTTPException(415, "preview is not available for this file")
     if target.stat().st_size > 10 * 1024 * 1024:
         raise HTTPException(413, "file is too large to preview")
-    return FileResponse(target, media_type=mime, headers={
-        "Cache-Control": "no-store", "Content-Security-Policy": "sandbox",
-        "X-Content-Type-Options": "nosniff",
-    })
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if pdf:
+        with target.open("rb") as stream:
+            if not re.fullmatch(rb"%PDF-\d\.\d", stream.read(8)):
+                raise HTTPException(415, "invalid PDF header")
+        # A sandbox policy disables the browser's built-in PDF viewer.
+        headers["Content-Security-Policy"] = "default-src 'none'"
+        return FileResponse(target, media_type="application/pdf", filename=target.name,
+                            content_disposition_type="inline", headers=headers)
+    headers["Content-Security-Policy"] = "sandbox"
+    return FileResponse(target, media_type=mime, headers=headers)
 
 
 class FileUpdate(BaseModel):
@@ -219,16 +236,35 @@ class FileUpdate(BaseModel):
 @router.put("/content")
 async def write_file(request: Request, workspace_id: str, path: str, body: FileUpdate) -> dict:
     root, target = await _location(request, workspace_id, path)
-    if not target.is_file():
-        raise HTTPException(404, "file not found")
+    current, _ = _editable_file(target)
+    if hashlib.sha256(current).hexdigest() != body.revision:
+        raise HTTPException(409, "file changed since it was opened")
     data = body.content.encode("utf-8")
     if len(data) > MAX_TEXT_BYTES:
         raise HTTPException(413, "file is too large to edit")
-    if target.stat().st_size > MAX_TEXT_BYTES:
-        raise HTTPException(413, "file is too large to edit")
-    current = target.read_bytes()
-    if hashlib.sha256(current).hexdigest() != body.revision:
-        raise HTTPException(409, "file changed since it was opened")
-    target.write_bytes(data)
+    if b"\x00" in data:
+        raise HTTPException(415, "binary file cannot be edited")
+
+    # Stage in the same directory to preserve the original after a failed
+    # write. Check again immediately before replacing a live checkout file.
+    mode = stat.S_IMODE(target.stat().st_mode)
+    temporary = None
+    try:
+        with NamedTemporaryFile(dir=target.parent, prefix=".ana-edit-", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fchmod(stream.fileno(), mode)
+            os.fsync(stream.fileno())
+        if target.is_symlink() or not target.is_file():
+            raise HTTPException(409, "file changed since it was opened")
+        with target.open("rb") as stream:
+            if stream.read(MAX_TEXT_BYTES + 1) != current:
+                raise HTTPException(409, "file changed since it was opened")
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
     _git_status_cache.pop(str(root), None)
     return {"revision": hashlib.sha256(data).hexdigest()}

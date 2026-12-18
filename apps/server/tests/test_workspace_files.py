@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from apps.server.app import workspace_files
 
@@ -75,6 +76,72 @@ async def test_image_preview_only_serves_supported_files(checkout):
     with pytest.raises(HTTPException) as error:
         await workspace_files.preview_file(request, "branch", "README.md")
     assert error.value.status_code == 415
+
+
+def test_pdf_preview_is_inline_and_rejects_non_pdf_content(checkout):
+    root, _ = checkout
+    pdf = b"%PDF-1.7\n%%EOF\n"
+    (root / "My File.PDF").write_bytes(pdf)
+    (root / "fake.pdf").write_text("<script>document.body.textContent = 'HTML'</script>")
+    (root / "active.html").write_text("<h1>HTML</h1>")
+    app = FastAPI()
+    app.state.pool = None
+    app.include_router(workspace_files.router)
+    with TestClient(app) as client:
+        path = "/workspaces/branch/files/preview"
+        response = client.get(path, params={"path": "My File.PDF"})
+        assert response.status_code == 200
+        assert response.content == pdf
+        assert response.headers["content-type"] == "application/pdf"
+        assert response.headers["content-disposition"].startswith("inline;")
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["cache-control"] == "no-store"
+        ranged = client.get(path, params={"path": "My File.PDF"}, headers={"Range": "bytes=0-7"})
+        assert ranged.status_code == 206 and ranged.content == b"%PDF-1.7"
+        for filename in ("fake.pdf", "active.html"):
+            assert client.get(path, params={"path": filename}).status_code == 415
+        content = "/workspaces/branch/files/content"
+        assert client.get(content, params={"path": "My File.PDF"}).status_code == 415
+        assert client.put(content, params={"path": "My File.PDF"}, json={
+            "content": "overwrite", "revision": hashlib.sha256(pdf).hexdigest(),
+        }).status_code == 415
+
+
+@pytest.mark.asyncio
+async def test_save_keeps_external_write_during_staging(checkout, monkeypatch):
+    root, request = checkout
+    target = root / "README.md"
+    original = await workspace_files.read_file(request, "branch", target.name)
+    real_fsync = workspace_files.os.fsync
+
+    def external_save(fd):
+        real_fsync(fd)
+        target.write_text("saved elsewhere")
+
+    monkeypatch.setattr(workspace_files.os, "fsync", external_save)
+    with pytest.raises(HTTPException) as error:
+        await workspace_files.write_file(request, "branch", target.name,
+            workspace_files.FileUpdate(content="my draft", revision=original["revision"]))
+    assert error.value.status_code == 409
+    assert target.read_text() == "saved elsewhere"
+    assert not list(root.glob(".ana-edit-*"))
+
+
+@pytest.mark.asyncio
+async def test_save_preserves_mode_and_guards_binary_content(checkout):
+    root, request = checkout
+    target = root / "README.md"
+    target.chmod(0o751)
+    original = await workspace_files.read_file(request, "branch", target.name)
+    with pytest.raises(HTTPException) as error:
+        await workspace_files.write_file(request, "branch", target.name,
+            workspace_files.FileUpdate(content="a\x00b", revision=original["revision"]))
+    assert error.value.status_code == 415
+    assert target.read_bytes() == b"hello\n"
+    await workspace_files.write_file(request, "branch", target.name,
+        workspace_files.FileUpdate(content="a\r\nb\n", revision=original["revision"]))
+    assert target.stat().st_mode & 0o777 == 0o751
+    assert target.read_bytes() == b"a\r\nb\n"
 
 
 @pytest.mark.asyncio

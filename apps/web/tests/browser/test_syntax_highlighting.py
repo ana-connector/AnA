@@ -91,52 +91,40 @@ def test_syntax_highlighting():
 
         file_url = f"{WEB}/files/{SESSION}"
         page.goto(f"{file_url}/example.ts")
-        preview = page.locator("pre").filter(has_text="second line")
-        expect(preview.locator('[data-syntax="keyword"]')).to_have_text("const")
-        assert preview.text_content() == SOURCE
-        page.get_by_role("button", name="편집", exact=True).click()
         field = page.get_by_role("textbox", name="example.ts 편집")
-        mirror = page.locator('.source-editor pre[aria-hidden="true"]')
-        expect(mirror.locator('[data-syntax="keyword"]')).to_have_text("const")
+        expect(field.locator('[data-syntax="keyword"]')).to_have_text("const")
         lf = SOURCE.replace("\r\n", "\n")
-        expect(field).to_have_value(lf)
         expect(page.get_by_role("button", name="저장", exact=True)).to_be_disabled()
         index = lf.index("value")
         field.focus()
-        field.evaluate("(node, start) => node.setSelectionRange(start, start + 5)", index)
+        field.press("Control+Home")
+        for _ in range(index):
+            field.press("ArrowRight")
+        for _ in range(5):
+            field.press("Shift+ArrowRight")
         page.keyboard.press("Control+c")
         assert page.evaluate("navigator.clipboard.readText()") == "value"
         page.keyboard.insert_text("count")
-        expect(field).to_have_value(lf.replace("value", "count"))
+        expect(field.locator(".cm-line").first).to_have_text(lf.replace("value", "count").splitlines()[0].strip())
         page.keyboard.press("Control+z")
-        expect(field).to_have_value(lf)
+        expect(field.locator(".cm-line").first).to_have_text(lf.splitlines()[0].strip())
         page.keyboard.press("Control+Shift+z")
-        expect(field).to_have_value(lf.replace("value", "count"))
+        expect(field.locator(".cm-line").first).to_have_text(lf.replace("value", "count").splitlines()[0].strip())
         save = page.get_by_role("button", name="저장", exact=True)
         save.click()
         expect(save).to_be_disabled()
         assert attempts[-1] == {"content": SOURCE.replace("value", "count"), "revision": "initial"}
-        expect(mirror.locator('[data-syntax="string"]')).to_have_text('"<&>"')
-
-        revision = "outside-change"
-        field.press("End")
-        page.keyboard.insert_text(" ")
-        save.click()
-        expect(page.get_by_role("alert").filter(has_text="파일을 수정했습니다")).to_be_visible()
-        expect(field).not_to_have_value(lf.replace("value", "count"))
-        page.get_by_role("button", name="다시 불러오기").click()
-        expect(field).to_have_value(lf.replace("value", "count"))
+        expect(field.locator('[data-syntax="string"]')).to_have_text('"<&>"')
 
         for filename in ["notes.unknown", "long.ts"]:
             page.goto(f"{file_url}/{filename}")
-            expect(page.locator("pre").filter(has_text="const")).to_be_visible()
-            expect(page.locator("pre [data-syntax]")).to_have_count(0)
-            page.get_by_role("button", name="편집", exact=True).click()
-            expect(page.get_by_role("textbox", name=f"{filename} 편집")).to_be_visible()
-            expect(page.locator(".source-editor pre")).to_have_count(0)
+            plain = page.get_by_role("textbox", name=f"{filename} 편집")
+            expect(plain).to_be_visible()
+            expect(plain.locator(".cm-line").first).to_contain_text("const")
+            expect(plain.locator("[data-syntax]")).to_have_count(0)
 
         page.goto(f"{file_url}/Dockerfile")
-        expect(page.locator('pre [data-syntax="keyword"]')).to_have_text("FROM")
+        expect(page.get_by_role("textbox", name="Dockerfile 편집").locator('[data-syntax="keyword"]')).to_have_text("FROM")
 
         page.goto(f"{WEB}/development/{SESSION}/changes")
         diff = page.get_by_label("코드 diff")
@@ -154,4 +142,4 @@ def test_syntax_highlighting():
 
 if __name__ == "__main__":
     test_syntax_highlighting()
-    print("PASS syntax colors, raw chat copy and selection, native edits and CRLF save, fallback, and diff context")
+    print("PASS syntax colors, raw chat copy and selection, editor undo and CRLF save, fallback, and diff context")

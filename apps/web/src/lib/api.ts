@@ -393,7 +393,8 @@ export async function fetchWorkspaceFiles(workspaceId: string, path = "", signal
 
 export async function readWorkspaceFile(workspaceId: string, path: string) {
   return api<{ content: string; revision: string }>(
-    `/workspaces/${encodeURIComponent(workspaceId)}/files/content?path=${encodeURIComponent(path)}`
+    `/workspaces/${encodeURIComponent(workspaceId)}/files/content?path=${encodeURIComponent(path)}`,
+    { cache: "no-store" }
   );
 }
 

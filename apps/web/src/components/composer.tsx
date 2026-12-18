@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { AGENTS, AGENT_LABELS, type AgentChoice } from "@/components/ui/agent-toggle";
 import { useWorkspacePaths } from "@/hooks/use-workspace-paths";
 import { COMPOSER_ROUTING_CHANGED, fetchComposerRouting, type ComposerRouting, type ConversationContext } from "@/lib/api";
-import { readChatDraft, writeChatDraft } from "@/lib/chat-draft";
+import { readChatDraft, subscribeStagedChatDraft, writeChatDraft } from "@/lib/chat-draft";
 
 const FILE_SOURCES = [{
   key: "files", name: "파일 경로 삽입", description: "워크스페이스 파일 검색",
@@ -118,6 +118,11 @@ export function Composer({
       recognition.current.abort();
     }
   }, []);
+
+  useEffect(() => subscribeStagedChatDraft(sessionId, (draft) => {
+    draftRef.current = draft;
+    setValue(draft);
+  }), [sessionId]);
 
   const setDraft = (update: SetStateAction<string>) => {
     const next = typeof update === "function" ? update(draftRef.current) : update;

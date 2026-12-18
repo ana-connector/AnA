@@ -1,96 +1,122 @@
 "use client";
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { renderSyntax } from "@/components/syntax-text";
+import { useLayoutEffect, useRef } from "react";
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { Annotation, EditorState, Transaction, type ChangeSet } from "@codemirror/state";
+import { Decoration, EditorView, keymap, lineNumbers, ViewPlugin } from "@codemirror/view";
 import { tokenize } from "@/lib/syntax";
 
-// The native textarea exposes LF only. Reapply physical line endings to the
-// edited range while leaving the unchanged prefix and suffix byte-for-byte.
-function applyTextareaEdit(source: string, previous: string, next: string) {
-  if (source === previous) return next;
-  if (previous === next) return source;
+const normalize = (source: string) => source.replace(/\r\n?/g, "\n");
+const fromSource = Annotation.define<boolean>();
 
-  let start = 0;
-  while (start < previous.length && start < next.length && previous[start] === next[start]) start++;
-  let end = previous.length;
-  let nextEnd = next.length;
-  while (end > start && nextEnd > start && previous[end - 1] === next[nextEnd - 1]) {
-    end--;
-    nextEnd--;
-  }
-
-  let rawStart = start;
-  let rawEnd = end;
-  const endings: string[] = [];
-  let nearby: string | undefined;
-  for (const match of source.matchAll(/\r\n|\r|\n/g)) {
-    const extra = match[0].length - 1;
-    if (match.index < rawEnd) {
-      rawEnd += extra;
-      if (match.index < rawStart) {
-        rawStart += extra;
-        nearby = match[0];
-      } else {
-        endings.push(match[0]);
-      }
-    } else {
-      nearby ??= match[0];
-      break;
-    }
-  }
+// CodeMirror uses one display character per line break. Map edits back to
+// the original bytes, including mixed endings outside each changed range.
+function applyChanges(source: string, changes: ChangeSet) {
+  const endings = [...source.matchAll(/\r\n|\r|\n/g)];
   let ending = 0;
-  const replacement = next.slice(start, nextEnd).replace(/\n/g, () => endings[ending++] ?? nearby ?? "\n");
-  return source.slice(0, rawStart) + replacement + source.slice(rawEnd);
+  let extra = 0;
+  const rawOffset = (position: number) => {
+    while (ending < endings.length && endings[ending].index < position + extra) {
+      extra += endings[ending++][0].length - 1;
+    }
+    return position + extra;
+  };
+
+  const pieces = [];
+  let previous = 0;
+  changes.iterChanges((from, to, _fromNew, _toNew, insert) => {
+    const start = rawOffset(from);
+    let nextEnding = ending;
+    const nearby = endings[ending]?.[0] ?? endings[ending - 1]?.[0] ?? "\n";
+    const end = rawOffset(to);
+    const replacement = insert.toString().replace(/\n/g, () => nextEnding < ending ? endings[nextEnding++][0] : nearby);
+    pieces.push(source.slice(previous, start) + replacement);
+    previous = end;
+  });
+  pieces.push(source.slice(previous));
+  return pieces.join("");
 }
 
-export function SourceEditor({ name, source, language, onChange }: {
+function highlight(view: EditorView, language: string | undefined) {
+  const source = view.state.doc.toString();
+  const ranges = [];
+  let offset = 0;
+  for (const { text, tone } of tokenize(source, language) ?? []) {
+    if (tone) ranges.push(Decoration.mark({ attributes: { "data-syntax": tone } }).range(offset, offset + text.length));
+    offset += text.length;
+  }
+  return Decoration.set(ranges);
+}
+
+const theme = EditorView.theme({
+  "&": { height: "100%" },
+  ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.5rem" },
+  ".cm-content": { padding: "0.75rem 0", caretColor: "var(--foreground)" },
+  ".cm-line": { padding: "0 0.75rem" },
+  ".cm-gutters": { backgroundColor: "var(--muted)", color: "var(--muted-foreground)", border: "none" },
+  "&.cm-focused": { outline: "1px solid var(--ring)", outlineOffset: "-1px" },
+});
+
+export function SourceEditor({ name, source, language, onChange, onSave }: {
   name: string;
   source: string;
   language: string | undefined;
   onChange: (source: string) => void;
+  onSave?: () => void;
 }) {
-  const textarea = useRef<HTMLTextAreaElement>(null);
-  const backdrop = useRef<HTMLPreElement>(null);
-  const [composing, setComposing] = useState(false);
-  const value = useMemo(() => source.includes("\r") ? source.replace(/\r\n?/g, "\n") : source, [source]);
-  const runs = useMemo(() => composing ? undefined : tokenize(value, language), [composing, value, language]);
-  const highlighted = Boolean(runs);
-
-  const sync = () => {
-    const input = textarea.current;
-    const mirror = backdrop.current;
-    if (!input || !mirror) return;
-    mirror.style.width = `${input.clientWidth}px`;
-    mirror.style.height = `${input.clientHeight}px`;
-    mirror.scrollTop = input.scrollTop;
-    mirror.scrollLeft = input.scrollLeft;
-  };
+  const host = useRef<HTMLDivElement>(null);
+  const editor = useRef<EditorView | null>(null);
+  const current = useRef({ source, onChange });
 
   useLayoutEffect(() => {
-    if (!highlighted || !textarea.current) return;
-    sync();
-    const observer = new ResizeObserver(sync);
-    observer.observe(textarea.current);
-    return () => observer.disconnect();
-  }, [highlighted]);
+    current.current = { source, onChange };
+    const view = editor.current;
+    const doc = normalize(source);
+    if (view && view.state.doc.toString() !== doc) {
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: doc },
+        annotations: [fromSource.of(true), Transaction.addToHistory.of(false)],
+      });
+    }
+  }, [source, onChange]);
 
-  // A new line can add a scrollbar or move the caret before the scroll event.
-  useLayoutEffect(sync, [runs]);
+  useLayoutEffect(() => {
+    const tokens = ViewPlugin.define((view) => ({
+      decorations: highlight(view, language),
+      update(update) {
+        if (update.docChanged) this.decorations = highlight(update.view, language);
+      },
+    }), { decorations: (plugin) => plugin.decorations });
 
-  return <div className="source-editor relative min-h-0 min-w-0 flex-1 bg-background" data-highlighted={highlighted}>
-    {runs && <pre ref={backdrop} aria-hidden="true"
-      className="source-editor-content pointer-events-none absolute top-0 left-0 overflow-hidden select-none">
-      {renderSyntax(runs, value)}{"\n"}
-    </pre>}
-    <textarea ref={textarea}
-      aria-label={`${name} 편집`}
-      spellCheck={false}
-      value={value}
-      onChange={(event) => onChange(applyTextareaEdit(source, value, event.target.value))}
-      onScroll={sync}
-      onCompositionStart={() => setComposing(true)}
-      onCompositionEnd={() => setComposing(false)}
-      className="source-editor-content relative block h-full w-full resize-none bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-    />
-  </div>;
+    const view = new EditorView({
+      parent: host.current!,
+      state: EditorState.create({
+        doc: normalize(current.current.source),
+        extensions: [
+          theme, lineNumbers(), history(), keymap.of([...historyKeymap, ...defaultKeymap]), tokens,
+          EditorView.contentAttributes.of({ "aria-label": `${name} 편집`, spellcheck: "false" }),
+          EditorView.updateListener.of((update) => {
+            if (!update.docChanged || update.transactions.some((tr) => tr.annotation(fromSource))) return;
+            const previous = current.current;
+            const source = previous.source.includes("\r")
+              ? applyChanges(previous.source, update.changes)
+              : update.state.doc.toString();
+            current.current = { ...previous, source };
+            previous.onChange(source);
+          }),
+        ],
+      }),
+    });
+    editor.current = view;
+    return () => {
+      editor.current = null;
+      view.destroy();
+    };
+  }, [language, name]);
+
+  return <div ref={host} className="source-editor min-h-0 min-w-0 flex-1 bg-background text-sm" onKeyDown={(event) => {
+    if (!onSave || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+    event.preventDefault();
+    onSave();
+  }} />;
 }

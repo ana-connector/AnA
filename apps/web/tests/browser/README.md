@@ -136,3 +136,17 @@ ANA_E2E_WEB=http://127.0.0.1:3211 python3 apps/web/tests/browser/test_github_imp
 ```bash
 ANA_E2E_WEB=http://127.0.0.1:3211 python3 apps/web/tests/browser/test_key_reveal.py
 ```
+
+`test_workspace_file_editor.py`
+
+- 실제 Next.js 파일·대화 경로와 분할 창을 사용한다. HTTP 응답과 AI 대화
+  WebSocket은 대역으로 처리한다. 코드·텍스트 편집, Markdown·이미지·PDF 미리보기,
+  파일과 워크스페이스별 초안, 닫기 표시, 수동 저장을 확인한다.
+- 첫 PUT 응답을 보류한 상태에서 같은 파일을 추가로 편집하고 탭을 바꾼다.
+  응답 이후에도 최신 초안이 남고 새 리비전으로 다음 저장을 보내는지 확인한다.
+- 저장 실패와 409에서 초안이 남는지, AI 제안 요청이 검토 후에만 전송되는지,
+  제안 검토 뒤 다시 발생한 외부 변경이 보호되는지, 최신 파일 읽기가 성공한
+  경우에만 초안을 폐기하는지 확인한다.
+- 실제 AI의 답변이나 PDF 페이지 렌더링은 이 검사 범위 밖이다. PDF 응답의
+  파일 형식 제한, 인라인 헤더와 범위 요청 및 서버 저장 경계는
+  `apps/server/tests/test_workspace_files.py`에서 확인한다.

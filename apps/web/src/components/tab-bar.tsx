@@ -23,6 +23,7 @@ import { Separator } from "@/components/ui/separator";
 import { BROWSER_ROUTE } from "@/lib/preview";
 import type { Leaf } from "@/lib/panes";
 import { cn } from "@/lib/utils";
+import { useFileDirty } from "@/lib/file-drafts";
 
 /** The installation's own pages have no workspace icon to show, and a tab
  *  with nothing in front of its name reads as a list row rather than a tab. */
@@ -198,26 +199,7 @@ export function TabStrip({
                   </span>
                 ) : null}
               </Link>
-              <button
-                type="button"
-                data-slot="tab-close"
-                aria-label={`${tab.title} 탭 닫기`}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  close(href, pane.id);
-                }}
-                // Always there on the tab this pane is showing, on hover or
-                // keyboard focus elsewhere: a row of permanent crosses reads
-                // as clutter, and one that only appears on hover cannot be
-                // reached by keyboard.
-                className={cn(
-                  "flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/tab:opacity-100 [@media(pointer:coarse)]:opacity-100",
-                  current && "opacity-100"
-                )}
-              >
-                <XIcon className="size-3.5" strokeWidth={2} />
-              </button>
+              <TabClose tab={tab} current={current} onClose={() => close(href, pane.id)} />
             </div>
           );
         })}
@@ -246,5 +228,32 @@ export function TabStrip({
 
       {actions ? <div className="flex shrink-0 items-center gap-1 pl-2">{actions}</div> : null}
     </header>
+  );
+}
+
+function TabClose({ tab, current, onClose }: { tab: Tab; current: boolean; onClose: () => void }) {
+  const dirty = useFileDirty(tab.href);
+  const label = dirty ? `${tab.title} 탭 닫기 (미저장 초안 유지)` : `${tab.title} 탭 닫기`;
+  return (
+    <button
+      type="button"
+      data-slot="tab-close"
+      data-dirty={dirty || undefined}
+      aria-label={label}
+      title={label}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+      className={cn(
+        "group/close flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/tab:opacity-100 [@media(pointer:coarse)]:opacity-100",
+        (current || dirty) && "opacity-100"
+      )}
+    >
+      {dirty && <span data-slot="unsaved-dot" aria-hidden="true"
+        className="size-2 rounded-full bg-foreground group-hover/close:hidden group-focus-visible/close:hidden" />}
+      <XIcon aria-hidden="true" className={cn("size-3.5", dirty && "hidden group-hover/close:block group-focus-visible/close:block")} strokeWidth={2} />
+    </button>
   );
 }

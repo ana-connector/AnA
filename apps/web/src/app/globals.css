@@ -158,29 +158,6 @@
 [data-syntax="literal"] { color: var(--syntax-literal); }
 [data-syntax="name"] { color: var(--syntax-name); }
 
-/* Keep the mirror's wrapping and glyph metrics identical to the textarea. */
-.source-editor-content {
-  @apply px-5 py-4 font-mono text-sm leading-6 whitespace-pre-wrap;
-  overflow-wrap: break-word;
-  font-variant-ligatures: none;
-}
-
-@media (forced-colors: none) {
-  .source-editor[data-highlighted="true"] textarea {
-    color: transparent;
-    caret-color: var(--foreground);
-  }
-
-  .source-editor[data-highlighted="true"] textarea::selection {
-    color: var(--primary-foreground);
-    background: var(--primary);
-  }
-}
-
-@media (forced-colors: active) {
-  .source-editor pre { display: none; }
-}
-
 @layer base {
   * {
     @apply border-border outline-ring/50;
