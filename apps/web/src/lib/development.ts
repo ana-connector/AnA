@@ -1,4 +1,4 @@
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 
 export type DevPanel = "changes" | "run" | "links" | "terminal" | "activity";
 export const developmentHref = (id: string, panel: DevPanel) =>
@@ -49,6 +49,10 @@ export function devWrite<T>(id: string, suffix: string, body: object, method = "
     headers: { "content-type": "application/json", ...(key ? { "x-ana-workspace-key": key } : {}) },
     body: JSON.stringify(body),
   });
+}
+
+export function pullErrorMessage(cause: unknown) {
+  return cause instanceof ApiError && cause.detail ? cause.detail : String(cause);
 }
 
 export function pendingRequests(signal?: AbortSignal) {

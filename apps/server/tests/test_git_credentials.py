@@ -51,6 +51,8 @@ async def test_git_actions_receive_token_without_url_changes(monkeypatch, action
             return "https://github.com/owner/repository.git\n"
         if args[0] == "config":
             return "upstream\n"
+        if args[0] == "symbolic-ref":
+            return "feature\n"
         if args[0] == "rev-parse":
             return "fixture-sha\n"
         assert "fixture-secret" not in str(args)
@@ -69,6 +71,18 @@ async def test_git_actions_receive_token_without_url_changes(monkeypatch, action
     assert not Path(network[0][1]["env"]["GIT_ASKPASS"]).exists()
     if action == "pull":
         assert any(args[-1] == "upstream" for args, _ in calls if args[0] == "remote")
+        assert "--ff-only" in network[0][0]
+        assert "--no-autostash" in network[0][0]
+        assert network[0][1]["env"]["LC_ALL"] == "C"
+        assert network[0][1]["env"]["LANGUAGE"] == ""
+
+
+@pytest.mark.asyncio
+async def test_git_failure_redacts_url_credentials_before_truncating(tmp_path):
+    url = "https://user:" + "x" * 1250 + "@example.com"
+    with pytest.raises(HTTPException) as failure:
+        await git.git(str(tmp_path), "-c", f"alias.fail=!echo {url} >&2; exit 1", "fail")
+    assert failure.value.detail == "https://[REDACTED]@example.com"
 
 
 @pytest.mark.asyncio

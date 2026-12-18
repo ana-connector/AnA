@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { renderSyntax } from "@/components/syntax-text";
-import { dev, devWrite, type ChangeMode, type GitChange } from "@/lib/development";
+import { dev, devWrite, pullErrorMessage, type ChangeMode, type GitChange } from "@/lib/development";
 import { fileLanguage, tokenize, type SyntaxRun } from "@/lib/syntax";
 import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { cn } from "@/lib/utils";
@@ -94,6 +94,7 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
   const [anchor, setAnchor] = useState<DiffAnchor>();
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [pullError, setPullError] = useState("");
   const [result, setResult] = useState("");
   const [busy, setBusy] = useState(false);
   const [remote, setRemote] = useState<{ url: string; upstream: string; ahead: number | null; behind: number | null } | null>(null);
@@ -134,6 +135,7 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
   const act = async (action: string, path?: string) => {
     setBusy(true);
     setError("");
+    setPullError("");
     setResult("");
     try {
       const data = await devWrite<{ detail?: string; status?: string; commit?: string; branch?: string }>(workspaceId, "/git", { action, path, message });
@@ -143,7 +145,8 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
       onActivity();
       publishWorkspaceChange({ files: "all" });
     } catch (cause) {
-      setError(String(cause));
+      if (action === "pull") setPullError(pullErrorMessage(cause));
+      else setError(String(cause));
     } finally {
       setBusy(false);
     }
@@ -203,6 +206,7 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
         <Button size="sm" variant="outline" disabled={busy || !remote?.url} onClick={() => void act("push")}>Push</Button>
       </div>
       <p className="text-xs text-muted-foreground">비교는 마지막으로 가져온 원격 기준입니다. Pull은 미커밋 변경 없이 fast-forward만 허용합니다.</p>
+      {pullError && <p role="alert" className="break-words text-sm text-destructive">{pullError}</p>}
     </section>
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
       <SelectionRail label="비교 범위" selected={mode === "base" ? "base" : staged ? "staged" : "working"}>
