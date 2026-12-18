@@ -133,6 +133,7 @@ async def test_completed_delegation_commits_merges_and_preserves_turn_history(wo
 
     outcome = await finish_delegated_branch(workspace_pool, branch.id, "worker")
     assert outcome.status == "merged"
+    assert outcome.retired is True
     assert outcome.commit == prepared.commit
     assert (repo / "worker.txt").read_text() == "done"
     assert not path.exists()
@@ -180,6 +181,7 @@ async def test_dirty_origin_after_branching_keeps_completed_worker_branch_and_us
     project = await create_workspace(workspace_pool, name="proj", path=str(repo))
     branch = await create_branch(workspace_pool, project_id=project.id, name="worker")
     (Path(branch.path) / "worker.txt").write_text("done", encoding="utf-8")
+    assert (await prepare_delegated_branch(workspace_pool, branch.id, "worker")).status == "ready"
     (repo / "user.txt").write_text("uncommitted", encoding="utf-8")
 
     outcome = await finish_delegated_branch(workspace_pool, branch.id, "worker")
@@ -189,6 +191,29 @@ async def test_dirty_origin_after_branching_keeps_completed_worker_branch_and_us
     assert Path(branch.path).exists()
     assert await get_workspace(workspace_pool, branch.id) is not None
     assert _git("log", "-1", "--format=%s", cwd=Path(branch.path)) == "ANA delegate: worker"
+
+
+@pytest.mark.parametrize("unsafe", ["dirty", "ignored", "active"])
+async def test_unsafe_worker_worktree_is_retained(workspace_pool, repo, unsafe):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    branch = await create_branch(workspace_pool, project_id=project.id, name="worker")
+    path = Path(branch.path)
+    before = _git("rev-parse", "HEAD", cwd=path)
+    if unsafe == "dirty":
+        (path / "notes.txt").write_text("unfinished", encoding="utf-8")
+    elif unsafe == "ignored":
+        (path / ".ana").mkdir()
+        (path / ".ana" / "notes.txt").write_text("local data", encoding="utf-8")
+
+    active_checks = iter([False, unsafe == "active"])
+    outcome = await finish_delegated_branch(workspace_pool, branch.id, "worker", is_active=lambda: next(active_checks))
+
+    assert not outcome.retired
+    assert outcome.detail or outcome.retirement_error
+    assert await get_workspace(workspace_pool, branch.id) is not None
+    assert _git("rev-parse", "HEAD", cwd=path) == before
+    if unsafe != "active":
+        assert next(path.rglob("notes.txt")).is_file()
 
 
 async def test_worker_commit_on_another_branch_is_preserved_and_reported(workspace_pool, repo):
@@ -208,6 +233,24 @@ async def test_worker_commit_on_another_branch_is_preserved_and_reported(workspa
     assert await get_workspace(workspace_pool, branch.id) is not None
     assert _git("rev-parse", "HEAD", cwd=path) == commit
     assert not (repo / "worker.txt").exists()
+
+
+async def test_delegated_merge_conflict_keeps_worker_checkout(workspace_pool, repo):
+    project = await create_workspace(workspace_pool, name="proj", path=str(repo))
+    branch = await create_branch(workspace_pool, project_id=project.id, name="worker")
+    path = Path(branch.path)
+    (path / "a.txt").write_text("worker\n", encoding="utf-8")
+    assert (await prepare_delegated_branch(workspace_pool, branch.id, "worker")).status == "ready"
+    (repo / "a.txt").write_text("lead\n", encoding="utf-8")
+    _git("commit", "-am", "lead change", cwd=repo)
+
+    outcome = await finish_delegated_branch(workspace_pool, branch.id, "worker")
+
+    assert outcome.status == "conflict" and outcome.paths == ("a.txt",)
+    assert not outcome.retired
+    assert (repo / "a.txt").read_text() == "lead\n"
+    assert "<<<<<<<" in (path / "a.txt").read_text()
+    assert await get_workspace(workspace_pool, branch.id) is not None
 
 
 async def test_merge_branch_moves_the_work_into_the_project(workspace_pool, repo):
@@ -321,7 +364,7 @@ async def test_an_unrenderable_label_is_refused_instead_of_named_feat_work(works
     project = await create_workspace(workspace_pool, name="proj", path=str(repo))
 
     for label in ("가나다", "쿼카 도입", "!!!"):
-        with pytest.raises(BranchError, match="브랜치 이름을 직접 지정"):
+        with pytest.raises(BranchError, match="영어 이름을 직접 지정"):
             await create_branch(workspace_pool, project_id=project.id, name=label)
 
     assert await list_branches(workspace_pool, project.id) == []

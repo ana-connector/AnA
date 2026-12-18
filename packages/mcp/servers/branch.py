@@ -134,7 +134,11 @@ TOOLS = [
                 "id": {"type": "string", "description": "Workspace ID from the completion report or " + LIST},
                 "retire": {
                     "type": "boolean",
-                    "description": "After success, remove the worker checkout and branch while retaining its conversation.",
+                    "description": (
+                        "After success, remove the checkout and Git branch while retaining its conversation. "
+                        "Defaults to true for completed tracked workers and false for other branches. "
+                        "Set false to keep the branch."
+                    ),
                 },
                 "commit_project": {
                     "type": "boolean",
@@ -299,8 +303,8 @@ def _call_tool(name: str, arguments: dict) -> dict:
             if not branch_id:
                 return _error("id is required.")
             payload = {"commit_project": bool(arguments.get("commit_project"))}
-            if arguments.get("retire"):
-                payload["retire"] = True
+            if "retire" in arguments:
+                payload["retire"] = arguments["retire"]
             outcome = _request(
                 "POST", f"/gate/branches/{urllib.parse.quote(branch_id)}/merge",
                 payload,
@@ -308,6 +312,11 @@ def _call_tool(name: str, arguments: dict) -> dict:
             message = _merge_text(outcome)
             if outcome.get("retired"):
                 message += " Worker branch retired and conversation preserved."
+            elif outcome.get("status") in ("merged", "empty"):
+                if outcome.get("retirement_error"):
+                    message += f" Branch retained: {outcome['retirement_error']}"
+                else:
+                    message += " Branch retained."
             return _text(message)
 
         if name == DELETE:

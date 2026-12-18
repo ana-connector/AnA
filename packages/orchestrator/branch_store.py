@@ -6,7 +6,9 @@ both, so "create a branch" means one checkout and one row, and a half-done
 create leaves neither.
 """
 import contextlib
+from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Optional
 
 from psycopg_pool import AsyncConnectionPool
@@ -201,41 +203,88 @@ async def prepare_delegated_branch(
 
 async def finish_delegated_branch(
     pool: AsyncConnectionPool, branch_id: str, title: str, *, commit_project: bool = False,
-    verify_commands: tuple[str, ...] = (),
+    verify_commands: tuple[str, ...] = (), cleanup_only: bool = False,
+    is_active: Callable[[], bool] = lambda: False,
 ) -> MergeOutcome:
     """Merge on the lead's explicit request, then retire the branch and keep its turns."""
     branch, project = await _branch_and_project(pool, branch_id)
     checkout = checkout_for(project, branch)
-    prepared = await branches.prepare_worktree(branches._as_worktree(checkout), f"ANA delegate: {title}")
-    if prepared.status not in ("ready", "empty"):
-        return prepared
-    outcome = await branches.merge_into_project(
-        checkout, f"ANA delegate: {title}", commit_project=commit_project,
-        verify_commands=verify_commands,
-    )
-    outcome = replace(outcome, commit=prepared.commit)
+    if is_active():
+        return MergeOutcome(status="failed", detail="브랜치 작업이 아직 진행 중입니다.")
+    if cleanup_only:
+        # An integrated task may now contain unrelated commits. A retry is
+        # for cleanup only and must never merge them into the project.
+        outcome = MergeOutcome(status="empty")
+    else:
+        outcome = await branches.merge_into_project(
+            checkout, f"ANA delegate: {title}", commit_project=commit_project,
+            verify_commands=verify_commands, require_clean=True,
+        )
     if outcome.status not in ("merged", "empty"):
         return outcome
-    async with worktrees.merge_lock_for(checkout.path):
-        current = await worktrees.current_branch(checkout.path)
-        code, dirty = await worktrees.git("status", "--porcelain", cwd=checkout.path)
-        ancestor, _ = await worktrees.git(
-            "merge-base", "--is-ancestor", checkout.branch, "HEAD", cwd=project.path
+    try:
+        async with worktrees.merge_lock_for(checkout.path), worktrees.merge_lock_for(project.path):
+            await _retire_delegated_branch(pool, branch, checkout, outcome.commit, is_active)
+    except BranchError as exc:
+        if cleanup_only:
+            return MergeOutcome(status="failed", detail=str(exc), retirement_error=str(exc))
+        return replace(outcome, retirement_error=str(exc))
+    return replace(outcome, retired=True)
+
+
+async def _retire_delegated_branch(
+    pool: AsyncConnectionPool, branch: Workspace, checkout: BranchCheckout, merged_commit: str,
+    is_active: Callable[[], bool],
+) -> None:
+    if (branch.checkout_ownership != "branch" or not Path(checkout.path).is_dir()
+            or await worktrees.current_branch(checkout.path) != checkout.branch):
+        raise BranchError("작업 브랜치 체크아웃이 변경되어 보존했습니다.")
+    if await worktrees.current_branch(checkout.project) != checkout.base_branch:
+        raise BranchError("대상 브랜치 체크아웃이 변경되어 작업 브랜치를 보존했습니다.")
+    commit = await branches.resolve_commit(checkout.path, "HEAD")
+    ancestor, _ = await worktrees.git(
+        "merge-base", "--is-ancestor", commit, f"refs/heads/{checkout.base_branch}", cwd=checkout.project,
+    )
+    if ancestor != 0 or (merged_commit and commit != merged_commit):
+        raise BranchError("작업 브랜치에 병합되지 않았거나 병합 후 변경된 커밋이 있어 보존했습니다.")
+    if not await branches.clean_checkout(checkout.path):
+        raise BranchError("작업 브랜치에 커밋하지 않은 변경이 있어 보존했습니다.")
+    code, ignored = await worktrees.git("ls-files", "--others", "--ignored", "--exclude-standard", cwd=checkout.path)
+    if code or set(ignored.splitlines()) - {".ana/delegation-running.json"}:
+        raise BranchError("작업 브랜치에 Git이 추적하지 않는 데이터가 있어 보존했습니다.")
+
+    async with pool.connection() as conn, conn.transaction():
+        row = await conn.execute("SELECT id FROM workspaces WHERE id = %s FOR UPDATE", (branch.id,))
+        if not await row.fetchone():
+            raise NoSuchBranch("작업 브랜치 워크스페이스를 찾을 수 없습니다.")
+        # Do not orphan nested workspaces or cascade away their chat rows.
+        children = await conn.execute(
+            "SELECT 1 FROM workspaces WHERE parent_id = %s OR conversation_of = %s LIMIT 1",
+            (branch.id, branch.id),
         )
-        if current != checkout.branch or code != 0 or dirty.strip() or ancestor != 0:
-            return MergeOutcome(status="failed", detail="병합 후 브랜치가 변경되어 보존했습니다.")
-        # The branch checkout is going away. Keep its conversation reachable in
-        # the originating workspace, tagged with the original thread id.
-        async with pool.connection() as conn:
-            await conn.execute(
-                """UPDATE turns SET thread_id = %s,
-                          meta = coalesce(meta, '{}'::jsonb) ||
-                                 jsonb_build_object('delegated_branch', %s::text)
-                   WHERE thread_id = %s""",
-                (project.id, branch.id, branch.id),
-            )
-        await delete_branch(pool, branch_id, purge=False)
-    return outcome
+        if await children.fetchone():
+            raise BranchError("작업 브랜치에 연결된 워크스페이스가 있어 보존했습니다.")
+        if is_active():
+            raise BranchError("브랜치 작업이 아직 진행 중입니다.")
+        code, output = await worktrees.git("worktree", "remove", checkout.path, cwd=checkout.project)
+        if code:
+            raise BranchError(f"브랜치 체크아웃을 삭제하지 못했습니다: {output[-500:]}")
+        # Delete only the exact ref we checked, even if another Git process moved it.
+        code, output = await worktrees.git(
+            "update-ref", "-d", f"refs/heads/{checkout.branch}", commit, cwd=checkout.project,
+        )
+        if code:
+            raise BranchError(f"브랜치 참조를 삭제하지 못했습니다: {output[-500:]}")
+        # Keep worker turns reachable in the originating workspace. Do not purge
+        # checkpoints or other history under the original conversation ID.
+        await conn.execute(
+            """UPDATE turns SET thread_id = %s,
+                      meta = coalesce(meta, '{}'::jsonb) ||
+                             jsonb_build_object('delegated_branch', %s::text)
+               WHERE thread_id = %s""",
+            (branch.parent_id, branch.id, branch.id),
+        )
+        await conn.execute("DELETE FROM workspaces WHERE id = %s", (branch.id,))
 
 
 async def delete_branch(
