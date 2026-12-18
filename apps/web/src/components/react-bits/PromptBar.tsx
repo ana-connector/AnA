@@ -65,6 +65,7 @@ export interface PromptBarProps {
   setDraft: Dispatch<SetStateAction<string>>;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   connected?: boolean;
+  hasQuote?: boolean;
   describeRoute?: (model: PromptBarModel | undefined, effort: string) => string;
   placeholder?: string;
   sources?: PromptBarSource[];
@@ -259,6 +260,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   setDraft,
   inputRef,
   connected = true,
+  hasQuote = false,
   describeRoute,
   placeholder = 'Ask anything',
   sources = DEFAULT_SOURCES,
@@ -298,6 +300,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const lastOpen = useRef<string | null>(null);
   const dictation = useRef(0);
+  const sendInFlight = useRef(false);
   const [attachments, setAttachments] = useState<string[]>([]);
   const [modelKey, setModelKey] = useState<string>();
   const [plusOpen, setPlusOpen] = useState(false);
@@ -324,7 +327,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       : open === 'model' ? models : [];
   const cursor = Math.min(active, Math.max(0, list.length - 1));
   const activeKey = list[cursor]?.key;
-  const canSend = connected && !sending && (draft.trim().length > 0 || attachments.length > 0);
+  const canSend = connected && !sending && (draft.trim().length > 0 || attachments.length > 0 || hasQuote);
   const armed = busy || canSend;
   const selectedEffort = effort === undefined ? selection : effort;
   const selectedIndex = efforts.indexOf(selectedEffort ?? defaultEffort);
@@ -553,9 +556,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
   };
 
   const send = async () => {
-    if (!canSend) return;
+    if (!canSend || sendInFlight.current) return;
     const sent = draft;
     const sentAttachments = attachments;
+    sendInFlight.current = true;
     setSending(true);
     setDismissed(true);
     closeMenus();
@@ -565,6 +569,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         setAttachments(current => current === sentAttachments ? [] : current);
       }
     } finally {
+      sendInFlight.current = false;
       setSending(false);
     }
     focusInput();

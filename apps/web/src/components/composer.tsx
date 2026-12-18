@@ -2,11 +2,12 @@
 
 import { useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type Ref, type SetStateAction } from "react";
 import { Attachment01Icon } from "@hugeicons/core-free-icons";
-import { FileIcon } from "lucide-react";
+import { FileIcon, QuoteIcon, XIcon } from "lucide-react";
 import Link from "next/link";
 import ContextMeter from "@/components/react-bits/ContextMeter";
 import PromptBar, { type PromptBarModel, type PromptBarSendDetail } from "@/components/react-bits/PromptBar";
 import { Command, CommandDialog, CommandEmpty, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Button } from "@/components/ui/button";
 import { AGENTS, AGENT_LABELS, type AgentChoice } from "@/components/ui/agent-toggle";
 import { useWorkspacePaths } from "@/hooks/use-workspace-paths";
 import { COMPOSER_ROUTING_CHANGED, fetchComposerRouting, type ComposerRouting, type ConversationContext } from "@/lib/api";
@@ -44,8 +45,13 @@ const noRecognition = () => null;
 
 export type ComposerHandle = {
   fill: (text: string) => void;
-  appendQuote: (text: string) => void;
+  quoteReply: (text: string) => void;
 };
+
+function buildPrompt(text: string, quote?: string, paths?: string) {
+  const block = quote?.split("\n").map((line) => `> ${line}`).join("\n");
+  return [block, text, paths].filter(Boolean).join("\n\n");
+}
 
 function isAgentChoice(agent: string | undefined): agent is AgentChoice {
   return agent === "auto" || AGENTS.some((name) => name === agent);
@@ -67,6 +73,7 @@ export function Composer({
   context: ConversationContext | null;
 }) {
   const [value, setValue] = useState(() => readChatDraft(sessionId));
+  const [quote, setQuote] = useState<{ text: string } | null>(null);
   const draftRef = useRef(value);
   const tierStorageKey = `ana:chat-routing-tier:${sessionId}`;
   // The saved value cannot affect the initial markup: tiers load after hydration.
@@ -125,13 +132,10 @@ export function Composer({
       setDraft(text);
       textareaRef.current?.focus();
     },
-    appendQuote(text) {
-      const quote = text.trim().split("\n").map((line) => `> ${line}`).join("\n");
-      if (!text.trim()) return;
-      setDraft((current) => `${current}${current ? "\n\n" : ""}${quote}\n\n`);
-      const textarea = textareaRef.current;
-      textarea?.focus();
-      requestAnimationFrame(() => textarea?.setSelectionRange(textarea.value.length, textarea.value.length));
+    quoteReply(text) {
+      setQuote({ text });
+      setSendState((state) => state === "failed" ? "idle" : state);
+      textareaRef.current?.focus({ preventScroll: true });
     },
   }));
 
@@ -197,10 +201,11 @@ export function Composer({
     const agent = isAgentChoice(model?.key) ? model.key : preferredAgent;
     const tier = configured.length ? effort ?? "" : "";
     const paths = attachments.map((path) => `@${/\s/.test(path) ? JSON.stringify(path) : path}`);
-    const message = [text, paths.join(" ")].filter(Boolean).join("\n\n");
+    const message = buildPrompt(text, quote?.text, paths.join(" "));
     setSendState("sending");
     try {
       const accepted = await onSubmit(message, agent, tier);
+      if (accepted && quote) setQuote((current) => current === quote ? null : current);
       setSendState(accepted ? "sent" : "failed");
       return accepted;
     } catch {
@@ -218,7 +223,9 @@ export function Composer({
             items={[
               { label: "최근 대화", tokens: context.recent_tokens },
               { label: "압축된 대화", tokens: context.summary_tokens },
-              { label: "작성 중인 메시지", tokens: Math.ceil(new TextEncoder().encode(value.trim()).length / 3) },
+              { label: "작성 중인 메시지", tokens: Math.ceil(new TextEncoder().encode(
+                buildPrompt(value.trim(), quote?.text),
+              ).length / 3) },
               ...(activeRequestTokens > 0 ? [{ label: "처리 중인 메시지", tokens: activeRequestTokens }] : []),
             ]}
             limit={context.limit}
@@ -227,6 +234,21 @@ export function Composer({
             radius={12}
             className="absolute bottom-full right-0 z-10 bg-background/95"
           />
+        )}
+        {quote && (
+          <figure aria-label="답변 인용" className="mb-2 flex min-w-0 items-start gap-2 rounded-lg border bg-muted px-3 py-1.5">
+            <QuoteIcon aria-hidden="true" className="mt-2 size-4 shrink-0 text-muted-foreground" />
+            <blockquote tabIndex={0} className="max-h-[min(6rem,20dvh)] min-w-0 flex-1 overflow-auto py-1.5 text-sm whitespace-pre-wrap wrap-anywhere">
+              {quote.text}
+            </blockquote>
+            <Button type="button" size="icon" variant="ghost" className="size-11 shrink-0" aria-label="인용 제거"
+              onClick={() => {
+                setQuote(null);
+                textareaRef.current?.focus({ preventScroll: true });
+              }}>
+              <XIcon aria-hidden="true" />
+            </Button>
+          </figure>
         )}
         <PromptBar
           className="prompt-bar--ana z-20"
@@ -244,6 +266,7 @@ export function Composer({
           onEffortChange={rememberTier}
           describeRoute={describeRoute}
           connected={connected}
+          hasQuote={quote !== null}
           busy={streaming}
           onSend={submit}
           onStop={onCancel}
