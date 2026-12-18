@@ -5,7 +5,7 @@ import { ChevronDownIcon, ChevronRightIcon, FolderIcon, GitBranchIcon, GitCommit
 import { GitGraph } from "@/components/git-graph";
 import { WorkspaceAction } from "@/components/workbench-controls";
 import { Button } from "@/components/ui/button";
-import { devWrite } from "@/lib/development";
+import { devWrite, pullErrorMessage } from "@/lib/development";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useTabs } from "@/components/tabs";
 import { FileTypeIcon, FolderTypeIcon } from "@/components/file-type-icon";
@@ -27,7 +27,10 @@ function RemoteActions({ workspaceId }: { workspaceId: string }) {
       await devWrite(workspaceId, "/git", { action });
       setMessage(`${action === "fetch" ? "원격 정보 갱신" : action === "pull" ? "Pull" : "Push"} 완료`);
       publishWorkspaceChange({ files: "all" });
-    } catch (cause) { setError(true); setMessage(String(cause)); }
+    } catch (cause) {
+      setError(true);
+      setMessage(action === "pull" ? pullErrorMessage(cause) : String(cause));
+    }
     finally { setBusy(false); }
   }
   return <div className="space-y-2 border-b px-3 py-2">

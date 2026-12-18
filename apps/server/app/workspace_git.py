@@ -14,6 +14,7 @@ from packages.orchestrator import branches, worktrees
 from packages.orchestrator.workspaces import create_workspace, list_branches
 
 PATCH_LIMIT = 512 * 1024
+PULL_ENV = {"LC_ALL": "C", "LANGUAGE": ""}
 
 
 def github_url(value: str) -> str:
@@ -25,7 +26,7 @@ def github_url(value: str) -> str:
 
 
 async def git(path: str, *args: str, allowed=(0,), limit=PATCH_LIMIT,
-              timeout: float = 45, env: dict | None = None) -> str:
+              timeout: float = 45, env: dict | None = None, secret: str = "") -> str:
     """Read bounded output and treat a literal git path as a single pathspec."""
     inherited = {key: value for key, value in os.environ.items() if key not in GITHUB_TOKEN_NAMES}
     try:
@@ -54,6 +55,9 @@ async def git(path: str, *args: str, allowed=(0,), limit=PATCH_LIMIT,
             await process.wait()
     text = output.decode("utf-8", errors="replace")
     if code not in allowed:
+        text = re.sub(r"(https?://)[^/\s]+@", r"\1[REDACTED]@", text, flags=re.IGNORECASE)
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
         raise HTTPException(409, text.strip()[-1200:] or "Git 작업을 완료하지 못했습니다.")
     return text
 
@@ -69,12 +73,14 @@ async def authenticated_git(path: str, *args: str, token: str = "", remote: str 
         is_github = origin.startswith("https://github.com/")
     except HTTPException:
         is_github = False
+    pull_options = {"env": PULL_ENV} if args[0] == "pull" else {}
     if not is_github:
-        return await git(path, *args, timeout=300)
+        return await git(path, *args, timeout=300, secret=token, **pull_options)
     try:
         with github_credentials(origin, token) as environment:
             config = GITHUB_CREDENTIAL_CONFIG if token else ()
-            return await git(path, *config, *args, timeout=300, env=environment)
+            return await git(path, *config, *args, timeout=300, secret=token,
+                             env={**environment, **pull_options.get("env", {})})
     except HTTPException as exc:
         detail = str(exc.detail).replace(token, "[REDACTED]") if token else str(exc.detail)
         if "terminal prompts disabled" in detail or "Authentication failed" in detail:
@@ -221,12 +227,37 @@ async def git_action(workspace, action: str, path: str, message: str, *, token: 
         if action == "pull":
             if (await changes(workspace, "working"))["files"]:
                 raise HTTPException(409, "변경 사항을 먼저 커밋하거나 정리하세요. Pull은 깨끗한 작업 트리에서만 가능합니다.")
-            branch = await worktrees.current_branch(root)
+            branch = (await git(root, "symbolic-ref", "--quiet", "--short", "HEAD", allowed=(0, 1))).strip()
+            if not branch:
+                raise HTTPException(409, "현재 브랜치에 연결되어 있지 않습니다. 추적 브랜치가 설정된 로컬 브랜치에서 Pull을 다시 시도하세요.")
             remote = (await git(root, "config", "--get", f"branch.{branch}.remote", allowed=(0, 1))).strip() or "origin"
-            if remote == ".":
-                await git(root, "pull", "--ff-only")
-            else:
-                await authenticated_git(root, "pull", "--ff-only", token=token, remote=remote)
+            args = ("pull", "--ff-only", "--no-autostash")
+            try:
+                if remote == ".":
+                    await git(root, *args, env=PULL_ENV)
+                else:
+                    await authenticated_git(root, *args, token=token, remote=remote)
+            except HTTPException as exc:
+                if exc.status_code != 409:
+                    raise
+                lines = str(exc.detail).splitlines()
+                # Git emits this C-locale fatal line only after fetching the pull
+                # target and checking its ancestry. Tracking refs may be stale
+                # if the fetch fails, so don't diagnose from them on any 409.
+                if lines[-1:] == ["fatal: Not possible to fast-forward, aborting."]:
+                    raise HTTPException(
+                        409,
+                        "로컬 브랜치와 방금 가져온 브랜치에 서로 다른 커밋이 있어 Pull을 중단했습니다. "
+                        "로컬 커밋과 작업 파일은 그대로입니다. "
+                        "같은 체크아웃에서 다시 Fetch하기 전에 git log --left-right --oneline HEAD...FETCH_HEAD 명령으로 양쪽 커밋을 확인하세요. "
+                        "로컬 브랜치를 백업한 뒤 이력이 정상적으로 갈라진 경우 병합 또는 리베이스를 검토하세요. "
+                        "원격 이력이 재작성된 경우 바로 병합하지 말고, 새 브랜치에 필요한 로컬 커밋만 옮기는 방법을 검토하세요.",
+                    ) from exc
+                if "There is no tracking information for the current branch." in lines:
+                    raise HTTPException(409, "현재 브랜치에 추적 브랜치가 없습니다. 가져올 원격 브랜치를 확인하고 추적 대상으로 설정한 뒤 다시 시도하세요.") from exc
+                if lines[-1:] == ["from the remote, but no such ref was fetched."]:
+                    raise HTTPException(409, "설정된 추적 브랜치를 가져오지 못했습니다. 원격 브랜치가 존재하고 Fetch 대상에 포함되는지 확인하세요.") from exc
+                raise
             return {"status": "Pull 완료", "commit": (await git(root, "rev-parse", "HEAD")).strip()}
         branch = await worktrees.current_branch(root)
         if not branch:
