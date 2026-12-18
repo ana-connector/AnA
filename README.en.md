@@ -20,7 +20,6 @@ work reaches main when you or the lead merge it.
 
 - **Stack**: Python (FastAPI + LangGraph + Postgres/pgvector) · TypeScript
   (Next.js, ANA's own UI) · Docker Compose
-- **Design docs**: `docs/plans/`
 
 ## Running
 
@@ -106,8 +105,7 @@ incoming CLI gets:
    so it knows what the other CLI just did.
 
 Same-agent turns skip the brief and use semantic recall (pgvector) over past
-turns instead. See `packages/orchestrator/handoff.py` and
-`docs/plans/2026-09-22-dual-cli-orchestration.md`.
+turns instead. See `packages/orchestrator/handoff.py`.
 
 ## Observability
 
