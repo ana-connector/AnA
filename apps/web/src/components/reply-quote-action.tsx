@@ -131,8 +131,8 @@ export function ReplyQuoteAction({ viewportRef, sessionId, onQuote }: {
 
   if (!quote?.answer.isConnected) return null;
   return createPortal(
-    <Button ref={buttonRef} type="button" variant="outline"
-      className="fixed z-50 h-auto min-h-11 max-w-[calc(100vw-1rem)] bg-popover text-popover-foreground shadow-md"
+    <Button ref={buttonRef} type="button" variant="secondary"
+      className="fixed z-50 h-auto min-h-11 max-w-[calc(100vw-1rem)] border-border shadow-md focus-visible:ring-ring"
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => {
         const current = viewportRef.current && readQuote(viewportRef.current, sessionId);

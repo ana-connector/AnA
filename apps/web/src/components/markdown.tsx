@@ -92,14 +92,18 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
           ),
           pre: CodeBlock,
           table: ({ children }) => (
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs">{children}</table>
+            <div role="region" aria-label="표" tabIndex={0} className="max-w-full overflow-x-auto rounded-md focus-visible:outline-2 focus-visible:outline-ring">
+              <table className="w-full border-collapse text-start">{children}</table>
             </div>
           ),
-          th: ({ children }) => (
-            <th className="border border-border px-2 py-1 text-left font-medium">{children}</th>
+          thead: ({ children }) => <thead className="border-b border-border bg-muted">{children}</thead>,
+          tbody: ({ children }) => <tbody className="divide-y divide-border">{children}</tbody>,
+          th: ({ children, style }) => (
+            <th scope="col" style={style} className="min-w-24 px-3 py-2 text-start font-semibold">{children}</th>
           ),
-          td: ({ children }) => <td className="border border-border px-2 py-1">{children}</td>,
+          td: ({ children, style }) => (
+            <td style={style} className="px-3 py-2 align-top">{children}</td>
+          ),
           hr: () => <hr className="border-border" />,
         }}
       >
