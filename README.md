@@ -20,7 +20,6 @@ AnA는 에이전트 CLI를 감싸는 오케스트레이터입니다. **Claude Co
 
 - **스택**: Python (FastAPI + LangGraph + Postgres/pgvector) · TypeScript
   (Next.js, 자체 UI) · Docker Compose
-- **설계 문서**: `docs/plans/`
 
 <p align="center">
   <img src="docs/images/start-page.png" width="49%" alt="시작 화면: 최근 워크스페이스 목록과 새 워크스페이스 만들기">
@@ -112,8 +111,7 @@ Codex와 OpenCode CLI는 서버 이미지에 검증된 버전이 포함됩니다
    그래서 다른 CLI가 방금 무엇을 했는지 알 수 있습니다.
 
 같은 에이전트가 이어서 받는 턴은 요약을 건너뛰고 대신 과거 턴에 대한 의미 기반
-회상(pgvector)을 씁니다. `packages/orchestrator/handoff.py`와
-`docs/plans/2026-09-22-dual-cli-orchestration.md`를 참고하세요.
+회상(pgvector)을 씁니다. `packages/orchestrator/handoff.py`를 참고하세요.
 
 ## 관측성
 
@@ -744,9 +742,6 @@ KDE Plasma·Android 어디서든 작업을 이어가는 것입니다. 각 버전
 | v0.8 | 백업·복원·업데이트 등 운영 |
 | v0.9 | 베타: 기능 동결과 실사용 검증 |
 | **v1.0** | 정식 출시 |
-
-버전별 완료 조건은 [v1.0.0 제품 로드맵](docs/plans/v1.0.0-product-roadmap.md)에
-있습니다.
 
 ## 라이선스
 

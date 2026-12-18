@@ -8,3 +8,5 @@ apps/web/.next/
 .pytest_cache/
 .claude/worktrees/
 docker-compose.yml.bak
+/docs/*
+!/docs/images/
