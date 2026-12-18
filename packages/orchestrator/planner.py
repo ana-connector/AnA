@@ -55,6 +55,10 @@ If one agent can complete the request in this conversation, using tools directly
 Use "read" only when you know the whole task is read-only. ANA grants this
 scope for the execution call; the gate still applies workspace and governance
 rules. Use execute for lead investigation, review, integration and verification.
+Also use execute for user-authorized routine main fast-forward push, simple
+pull --ff-only, and scoped tag/release creation or management. The lead handles
+these directly without a worker branch, within existing permissions and
+repository protections; they do not count as implementation or fixes.
 Delegate implementation and fixes, including small steps, unless the user
 explicitly asks the lead to implement directly.
 

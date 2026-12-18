@@ -124,7 +124,7 @@ def test_shipped_registry_exposes_read_tools_to_lead():
     # about where work happens, and two workers of one fan-out creating them
     # is how a project grows checkouts nobody asked for.
     assert set(registry.names_for("lead")) == {
-        "git", "postgres", "ask", "schedule", "delegate", "branch", "figma", "playwright",
+        "git", "postgres", "github", "ask", "schedule", "delegate", "branch", "figma", "playwright",
     }
     assert set(registry.names_for("worker")) == {
         "git", "postgres", "github", "ask", "figma", "playwright",
@@ -141,9 +141,49 @@ def test_playwright_is_headless_and_uses_isolated_profiles():
     assert server.args[server.args.index("--executable-path") + 1] == "/usr/bin/chromium"
 
 
-def test_lead_is_told_to_delegate_worker_only_github_requests():
-    assert "github" not in load_registry().names_for("lead")
-    assert "github" in load_registry().names_for("worker")
-    assert "worker-only tool" in LEAD_INSTRUCTIONS
-    assert "GitHub" in LEAD_INSTRUCTIONS and "repositories" in LEAD_INSTRUCTIONS
-    assert "Do not use the CLI's own sub-agent tooling" not in LEAD_INSTRUCTIONS
+def test_lead_can_use_github_with_existing_credential_requirements():
+    registry = load_registry()
+    assert "github" in registry.names_for("lead")
+    assert "github" in registry.names_for("worker")
+    server = next(server for server in registry.servers if server.name == "github")
+    assert server.requires_env == ("GITHUB_PERSONAL_ACCESS_TOKEN",)
+    resolved, skipped = registry.resolve("lead", secrets={}, check_command=False)
+    assert "github" not in {entry.name for entry in resolved}
+    assert any(
+        entry.name == "github" and "GITHUB_PERSONAL_ACCESS_TOKEN" in entry.reason
+        for entry in skipped
+    )
+    resolved, _ = registry.resolve(
+        "lead", secrets={"GITHUB_PERSONAL_ACCESS_TOKEN": "synthetic-token"},
+        check_command=False,
+    )
+    github = next(entry for entry in resolved if entry.name == "github")
+    assert github.env["GITHUB_PERSONAL_ACCESS_TOKEN"] == "synthetic-token"
+    assert all("synthetic-token" not in arg for arg in github.args)
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "kimi", "cursor"])
+def test_assembled_lead_prompt_keeps_routine_git_work_direct(agent, monkeypatch, tmp_path):
+    from packages.orchestrator.settings import system_prompt_for
+    from packages.orchestrator.planner import build_planning_prompt
+
+    monkeypatch.setenv("ANA_STATE_DIR", str(tmp_path))
+    prompt = system_prompt_for(agent, "lead")
+    for requirement in (
+        "Do not allocate a worker branch",
+        "Continue delegating feature implementation and fixes",
+        "remote fetch and push URLs",
+        "refs/heads/main",
+        "never force push",
+        "clean worktree and --ff-only",
+        "dirty/diverged",
+        "authorized names and targets",
+        "governance approvals",
+        "independent remote read",
+        "destructive history operations",
+    ):
+        assert requirement in prompt
+    assert "worker-only tools belong to workers" not in prompt
+    plan = build_planning_prompt("Push main and publish the requested release")
+    assert "these directly without a worker branch" in plan
+    assert "Delegate implementation and fixes" in plan
