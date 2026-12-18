@@ -237,8 +237,9 @@ async def test_merge_gate_preserves_permissions_and_records_integration(tmp_path
         (folder / "unfinished.txt").unlink()
 
         monkeypatch.setenv("ANA_GATE_TOKEN", lead.token)
-        result = branch_mcp._call_tool(MERGE, {"id": branch.id})
-        assert not result["isError"] and result["content"][0]["text"] == "Merged into the project."
+        result = branch_mcp._call_tool(MERGE, {"id": branch.id, "retire": False})
+        assert not result["isError"] and result["content"][0]["text"] == "Merged into the project. Branch retained."
+        assert worker_path.is_dir()
         assert (folder / "change.txt").read_text(encoding="utf-8") == "worker changes"
         assert task["status"] == "integrated" and "integration_error" not in task
         assert old_task["status"] == "superseded"
@@ -364,6 +365,8 @@ def test_an_agent_creates_merges_and_deletes_in_its_own_project(client, tmp_path
     (Path(created["path"]) / "b.txt").write_text("new\n", encoding="utf-8")
     merged = client.post(f"/gate/branches/{created['id']}/merge", headers=headers).json()
     assert merged["status"] == "merged"
+    assert merged["retired"] is False
+    assert Path(created["path"]).is_dir()
     assert (folder / "b.txt").read_text(encoding="utf-8") == "new\n"
 
     assert client.delete(f"/gate/branches/{created['id']}", headers=headers).status_code == 200
@@ -398,6 +401,86 @@ def test_lead_explicitly_merges_and_retires_a_prepared_worker_branch(client, tmp
     assert merged["retired"] is True
     assert (folder / "change.txt").read_text(encoding="utf-8") == "worker changes"
     assert not Path(branch.path).exists()
+
+
+@pytest.mark.parametrize("already_integrated", [False, True])
+def test_lead_defaults_to_retirement_for_tracked_workers(client, tmp_path, workspace_pool, already_integrated):
+    import asyncio
+
+    from packages.memory.db import EMBEDDING_DIMENSIONS
+    from packages.orchestrator.workspaces import get_workspace
+
+    folder = _repo(tmp_path / "proj")
+
+    async def setup():
+        project = await create_workspace(workspace_pool, name="proj", path=str(folder))
+        branch = await create_branch(workspace_pool, project_id=project.id, name="worker")
+        async with workspace_pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO turns (thread_id, prompt, response, embedding) VALUES (%s, %s, %s, %s)",
+                (branch.id, "worker prompt", "worker answer", str([0.0] * EMBEDDING_DIMENSIONS)),
+            )
+        return project, branch
+
+    project, branch = asyncio.run(setup())
+    path = Path(branch.path)
+    (path / "change.txt").write_text("worker change", encoding="utf-8")
+    _git("add", "change.txt", cwd=path)
+    _git("commit", "-m", "worker", cwd=path)
+    if already_integrated:
+        _git("merge", "--ff-only", branch.branch, cwd=folder)
+    marker = path / ".ana" / "delegation-running.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text('{"result": {"status": "done"}}', encoding="utf-8")
+
+    token = _token_for(client, project.id)
+    task = {
+        "workspace_id": branch.id, "status": "integrated" if already_integrated else "done",
+        "goal_id": "goal", "verify": "git status --porcelain",
+    }
+    client.app.state.gate_registry.get(token).project = SimpleNamespace(
+        state={"tasks": {"worker": task}, "goals": {"goal": {}}}, load=AsyncMock(), save=AsyncMock(),
+    )
+    route = f"/gate/branches/{branch.id}/merge"
+    headers = {"x-ana-gate-token": token}
+
+    if already_integrated:
+        before = _git("rev-parse", "HEAD", cwd=folder)
+        _git("commit", "--allow-empty", "-m", "new work after integration", cwd=path)
+        refused = client.post(route, headers=headers).json()
+        assert refused["status"] == "failed" and refused["retired"] is False
+        assert refused["retirement_error"]
+        assert _git("rev-parse", "HEAD", cwd=folder) == before
+        assert path.is_dir()
+        # Advance the base independently; the cleanup retry must now succeed.
+        _git("merge", "--ff-only", branch.branch, cwd=folder)
+
+    merged = client.post(route, headers=headers).json()
+    assert merged["status"] == ("empty" if already_integrated else "merged")
+    assert merged["retired"] is True
+    assert task["status"] == "integrated" and "integration_error" not in task
+    assert task["retired"] is True
+    assert not path.exists()
+    assert not _git("branch", "--list", branch.branch, cwd=folder)
+    assert (folder / "change.txt").read_text(encoding="utf-8") == "worker change"
+
+    async def assert_history():
+        assert await get_workspace(workspace_pool, branch.id) is None
+        async with workspace_pool.connection() as conn:
+            row = await (await conn.execute(
+                "SELECT thread_id, meta->>'delegated_branch' FROM turns WHERE response = 'worker answer'"
+            )).fetchone()
+        assert row == (project.id, branch.id)
+
+    asyncio.run(assert_history())
+
+    # The same name can allocate the retired workspace ID again. Its old
+    # worker record does not make the new manual branch eligible for cleanup.
+    manual = client.post("/gate/branches", json={"name": "worker", "branch": branch.branch}, headers=headers).json()
+    assert manual["id"] == branch.id
+    kept = client.post(route, headers=headers).json()
+    assert kept["status"] == "empty" and kept["retired"] is False
+    assert Path(manual["path"]).is_dir()
 
 
 def test_the_gate_reports_a_refused_delete_rather_than_forcing_it(client, tmp_path, workspace_pool):

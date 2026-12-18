@@ -485,7 +485,7 @@ class BranchMergeRequest(BaseModel):
     # for it, so a dirty project is the normal case. The merge refuses it; this
     # is the agent having decided to commit that work first.
     commit_project: bool = False
-    retire: bool = False
+    retire: bool | None = None
 
 
 async def _branch_context(request: Request, token: str, *, mutating: bool = False):
@@ -611,18 +611,26 @@ async def gate_merge_branch(
     session, project = await _branch_context(request, x_ana_gate_token, mutating=True)
     branch = await _branch_in_project(request, project, branch_id)
     options = body or BranchMergeRequest()
-    runner = request.app.state.runners.get(branch.id)
     marker = Path(branch.path) / ".ana" / "delegation-running.json"
-    completed = False
-    if marker.is_file():
+    task = None
+
+    def is_active() -> bool:
+        if task is not None and task["status"] not in ("done", "integrated"):
+            return True
+        runner = request.app.state.runners.get(branch.id)
+        if runner is not None and runner.busy:
+            return True
         try:
-            completed = "result" in json.loads(marker.read_text(encoding="utf-8"))
+            saved = json.loads(marker.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return False
         except (ValueError, OSError):
-            pass
-    if (marker.is_file() and not completed) or (runner is not None and runner.busy):
+            return True
+        return not isinstance(saved, dict) or "result" not in saved
+
+    if is_active():
         raise HTTPException(status_code=409, detail="브랜치 작업이 아직 진행 중입니다.")
     coordinator = session.project
-    task = None
     integration_options = {}
     if coordinator is not None:
         await coordinator.load()
@@ -630,18 +638,23 @@ async def gate_merge_branch(
                           if t.get("workspace_id") == branch.id]
         # JSONB does not preserve insertion order after a runner restarts.
         # Reassigning a checkout marks its previous records superseded.
-        task = next((t for t in matching_tasks if t["status"] != "superseded"),
-                    matching_tasks[0] if matching_tasks else None)
+        current = [t for t in matching_tasks if t["status"] != "superseded"]
+        if matching_tasks and (not current or any(t["status"] not in ("done", "integrated") for t in current)):
+            raise HTTPException(status_code=409, detail="최신 요구사항의 작업 완료를 기다려야 합니다.")
+        # Workspace IDs are reusable after retirement. Historical tasks must
+        # not opt a newly created manual branch into retirement.
+        task = next((t for t in current if not t.get("retired")), None)
         if task is not None:
-            if task["status"] not in ("done", "integrated"):
-                raise HTTPException(status_code=409, detail="최신 요구사항의 작업 완료를 기다려야 합니다.")
             goal = coordinator.state["goals"][task["goal_id"]]
             commands = tuple(dict.fromkeys(c for c in (task.get("verify"), goal.get("verify")) if c))
             if commands:
                 integration_options["verify_commands"] = commands
-    if options.retire:
+    retire = options.retire if options.retire is not None else task is not None
+    if retire:
         outcome = await finish_delegated_branch(
             request.app.state.pool, branch.id, branch.name, commit_project=options.commit_project,
+            cleanup_only=task is not None and task["status"] == "integrated",
+            is_active=is_active,
             **integration_options,
         )
     else:
@@ -653,6 +666,8 @@ async def gate_merge_branch(
         if outcome.status in ("merged", "empty"):
             task["status"] = "integrated"
             task.pop("integration_error", None)
+            if outcome.retired:
+                task["retired"] = True
         else:
             task["integration_error"] = outcome.detail
         await coordinator.save()
@@ -660,7 +675,8 @@ async def gate_merge_branch(
         "status": outcome.status,
         "detail": outcome.detail,
         "paths": list(outcome.paths),
-        "retired": options.retire and outcome.status in ("merged", "empty"),
+        "retired": outcome.retired,
+        "retirement_error": outcome.retirement_error,
     }
 
 
