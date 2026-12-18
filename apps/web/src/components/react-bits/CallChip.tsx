@@ -82,11 +82,10 @@ const CallChip: React.FC<CallChipProps> = ({
   const fraction = useRef(0);
   const clock = useRef({ ms: 0 });
   const shakeAnim = useRef<Animation | null>(null);
-  const [mounted, setMounted] = useState(false);
   const [pressed, setPressed] = useState(false);
-  const [announce, setAnnounce] = useState('');
-  const roll = useRef<{ cur: Glyph; prev: Glyph | null }>({ cur: glyphOf(status), prev: null });
-  if (glyphOf(status) !== roll.current.cur) roll.current = { cur: glyphOf(status), prev: roll.current.cur };
+  const announceRef = useRef<HTMLSpanElement>(null);
+  const [roll, setRoll] = useState<{ cur: Glyph; prev: Glyph | null }>({ cur: glyphOf(status), prev: null });
+  if (glyphOf(status) !== roll.cur) setRoll({ cur: glyphOf(status), prev: roll.cur });
 
   const setFraction = (f: number, instant: boolean) => {
     const fill = fillRef.current;
@@ -120,20 +119,18 @@ const CallChip: React.FC<CallChipProps> = ({
   };
 
   useEffect(() => {
-    setMounted(true);
+    rootRef.current?.setAttribute('data-mounted', '');
     return () => {
       shakeAnim.current?.cancel();
     };
   }, []);
   useLayoutEffect(() => {
-    if (!mounted) return;
     apply(status, hasApplied.current || status === 'running');
     hasApplied.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mounted, status]);
+  }, [status]);
 
   useEffect(() => {
-    if (!mounted) return;
     const write = (ms: number) => {
       clock.current.ms = ms;
       if (timerRef.current) timerRef.current.textContent = fmt(ms);
@@ -149,16 +146,16 @@ const CallChip: React.FC<CallChipProps> = ({
       clearInterval(id);
       write(performance.now() - startedAt);
     };
-  }, [mounted, status]);
+  }, [status]);
   useEffect(() => {
     const ms = showTimer && clock.current.ms ? Math.round(clock.current.ms) : 0;
     const when = status === 'done' && ms ? ` in ${ms} ms` : status === 'error' && ms ? ` after ${ms} ms` : '';
-    setAnnounce(`${name} ${argument}, ${WORDS[status] ?? status}${when}`);
+    if (announceRef.current) announceRef.current.textContent = `${name} ${argument}, ${WORDS[status] ?? status}${when}`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
   const font = Math.max(11, Math.round(size * 0.38));
-  const glyphState = (g: Glyph) => (g === roll.current.cur ? 'in' : g === roll.current.prev ? 'out' : undefined);
+  const glyphState = (g: Glyph) => (g === roll.cur ? 'in' : g === roll.prev ? 'out' : undefined);
   const toolIcon = typeof icon === 'string' ? (ICONS[icon as CallChipIcon] ?? ICONS.terminal) : null;
   const iconSize = font + 2;
 
@@ -168,7 +165,6 @@ const CallChip: React.FC<CallChipProps> = ({
       role="status"
       aria-busy={status === 'running' || undefined}
       data-status={status}
-      data-mounted={mounted ? '' : undefined}
       data-pressed={pressed ? '' : undefined}
       className={`call-chip${className ? ` ${className}` : ''}`}
       style={
@@ -225,7 +221,7 @@ const CallChip: React.FC<CallChipProps> = ({
           onPointerCancel={() => setPressed(false)}
         />
       ) : null}
-      <span className="call-chip__sr">{announce}</span>
+      <span ref={announceRef} className="call-chip__sr" />
     </span>
   );
 };
