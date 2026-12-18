@@ -59,9 +59,15 @@ export default function KeyReveal({
     pointer.current = null;
     setExposed(null);
   };
-  useEffect(() => {
-    hide();
+  const [previous, setPrevious] = useState({ value, mode, locked });
+  if (previous.value !== value || previous.mode !== mode || previous.locked !== locked) {
+    setPrevious({ value, mode, locked });
+    setExposed(null);
     setMessage('');
+  }
+  useEffect(() => {
+    key.current = null;
+    pointer.current = null;
     const requests = copies.current;
     window.addEventListener('blur', hide);
     document.addEventListener('visibilitychange', hide);

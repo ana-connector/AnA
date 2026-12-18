@@ -338,15 +338,17 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const maxed = efforts.length > 1 && effortIndex === efforts.length - 1;
 
   const [illuminated, setIlluminated] = useState(maxed);
+  const [previousMaxed, setPreviousMaxed] = useState(maxed);
+  if (previousMaxed !== maxed) {
+    setPreviousMaxed(maxed);
+    if (maxed || reduce) setIlluminated(maxed);
+  }
+  if (reduce && illuminated !== maxed) setIlluminated(maxed);
   useEffect(() => {
-    if (illuminated === maxed) return;
-    if (maxed || reduce) {
-      setIlluminated(maxed);
-      return;
-    }
+    if (maxed || !illuminated) return;
     const timer = setTimeout(() => setIlluminated(false), LIGHT_DURATION);
     return () => clearTimeout(timer);
-  }, [illuminated, maxed, reduce]);
+  }, [illuminated, maxed]);
 
   const focusInput = () => inputRef.current?.focus({ preventScroll: true });
   const closeMenus = useCallback(() => {
