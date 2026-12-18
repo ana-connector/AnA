@@ -77,7 +77,7 @@ async def test_clone_branch_auto_name_and_reuse(db_pool, monkeypatch, tmp_path):
     async def local_clone(path, *args, **kwargs):
         calls.append((args, kwargs))
         if "clone" in args:
-            assert kwargs["env"]["ANA_GIT_PASSWORD"] == "fixture-secret"
+            assert "fixture-secret" not in kwargs["env"].values()
             askpass = Path(kwargs["env"]["GIT_ASKPASS"])
             assert askpass.exists() and "fixture-secret" not in askpass.read_text()
             assert "fixture-secret" not in str(args)
@@ -116,7 +116,7 @@ async def test_failed_clone_redacts_token_and_cleans_owned_folder(monkeypatch, t
 
 @pytest.mark.asyncio
 async def test_saved_global_token_is_reused(monkeypatch):
-    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"):
+    for name in imports.GITHUB_TOKEN_NAMES:
         monkeypatch.delenv(name, raising=False)
     loader = AsyncMock(return_value=[SimpleNamespace(scope="global", name="GITHUB_PERSONAL_ACCESS_TOKEN", value="saved-secret")])
     monkeypatch.setattr(imports, "load_secrets", loader)

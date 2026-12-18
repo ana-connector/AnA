@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from apps.server.app.workspace_git import git, github_url
-from apps.server.app.github_credentials import github_credentials
+from apps.server.app.github_credentials import GITHUB_CREDENTIAL_CONFIG, GITHUB_TOKEN_NAMES, github_credentials
 from apps.server.app.workspace_github import github
 from packages.governance.secrets import load_secrets
 from packages.governance.workspace import workspace_root
@@ -27,13 +27,12 @@ def repository_name(url: str) -> str:
 
 
 async def token_for(request: Request) -> str:
-    names = ("ANA_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN")
-    for name in names:
+    for name in GITHUB_TOKEN_NAMES:
         if os.environ.get(name):
             return os.environ[name]
     secrets = await load_secrets(request.app.state.pool, request.app.state.secret_cipher, scope="global")
     values = {secret.name: secret.value for secret in secrets if secret.scope == "global"}
-    return next((values[name] for name in names if values.get(name)), "")
+    return next((values[name] for name in GITHUB_TOKEN_NAMES if values.get(name)), "")
 
 
 def repository_info(item: dict) -> dict:
@@ -130,11 +129,10 @@ async def import_repository(request: Request, *, url: str, name: str, path: str 
                 await git(str(destination.parent), "check-ref-format", "--branch", branch)
                 arguments.extend(("--branch", branch))
             arguments.extend(("--", clone_url, str(destination)))
-            with github_credentials(token) as environment:
+            with github_credentials(clone_url, token) as environment:
                 try:
-                    await git(str(destination.parent), "-c", "credential.helper=",
-                              "-c", "credential.username=x-access-token", *arguments,
-                              timeout=300, env=environment)
+                    config = GITHUB_CREDENTIAL_CONFIG if token else ()
+                    await git(str(destination.parent), *config, *arguments, timeout=300, env=environment)
                 except HTTPException as exc:
                     detail = str(exc.detail).replace(token, "[REDACTED]") if token else str(exc.detail)
                     raise HTTPException(exc.status_code, f"저장소를 복제하지 못했습니다. {detail}") from exc
