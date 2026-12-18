@@ -134,6 +134,8 @@ class GateSession:
     # The workspace's display name, for a channel that carries every
     # conversation and has to say which one this is.
     workspace_name: str = ""
+    # Role of the runner that owns this token, independent of hook payloads.
+    role: str = "worker"
 
 
 class GateRegistry:
@@ -160,10 +162,12 @@ class GateRegistry:
         thread_id: str,
         send: Callable[[dict], Awaitable[None]],
         workspace: Optional[str] = None,
+        *,
+        role: str = "worker",
     ) -> GateSession:
         token = secrets.token_urlsafe(32)
         session = GateSession(
-            token=token, thread_id=thread_id, send=send, workspace=workspace
+            token=token, thread_id=thread_id, send=send, workspace=workspace, role=role,
         )
         self._sessions[token] = session
         return session

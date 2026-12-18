@@ -74,6 +74,10 @@ _REDIRECT_RE = re.compile(r"(?<![0-9<>])>{1,2}(?!&)")
 # sed/perl/python editing a file in place.
 _IN_PLACE_RE = re.compile(r"(^|\s)(-i\b|--in-place)")
 MUTATING_MCP_TOOLS = {
+    "create_branch",
+    "rename_branch",
+    "merge_branch",
+    "delete_branch",
     "git_add",
     "git_commit",
     "git_reset",

@@ -117,6 +117,7 @@ async def test_branch_runner_builds_worker_adapters_and_reads_its_own_session(mo
     )
     try:
         assert roles == ["worker"]
+        assert runner.gate_session.role == "worker"
         assert runner.config["configurable"]["initial_worker"] == {
             "agent": "codex", "session_id": "native-session"
         }
