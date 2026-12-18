@@ -762,7 +762,8 @@ async def _stream_turn(
                 saw_result = True
                 outcome.cost_usd = event.cost_usd
                 if event.is_error:
-                    outcome.error_text = event.text or "CLI reported a failed turn"
+                    if event.text or not outcome.error_text:
+                        outcome.error_text = event.text or "CLI reported a failed turn"
                 # `is_error` is not always set for this: a plan that cannot pay
                 # for the model answers "Fable 5 requires usage credits…" as a
                 # perfectly successful result whose entire content is that
@@ -1668,7 +1669,9 @@ async def call_lead_agent(state: GraphState, config: RunnableConfig) -> dict:
                     if follow_up is None:
                         tier_exhausted = True
                         for_error_text = f"「{requested_tier}」 단계와 그 아래 단계의 사용량 한도를 모두 소진했습니다."
-                elif not (is_auth_failure(outcome.error_text) and follow_up and follow_up.tier == rung.tier):
+                elif not can_switch_cli and not (
+                    is_auth_failure(outcome.error_text) and follow_up and follow_up.tier == rung.tier
+                ):
                     follow_up = None
             if follow_up is None:
                 break
