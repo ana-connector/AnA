@@ -82,6 +82,7 @@ async def test_clone_branch_auto_name_and_reuse(db_pool, monkeypatch, tmp_path):
             assert askpass.exists() and "fixture-secret" not in askpass.read_text()
             assert "fixture-secret" not in str(args)
             args = tuple(str(source) if value == "https://github.com/org/repo.git" else value for value in args)
+            kwargs = {**kwargs, "env": {**kwargs["env"], "GIT_ALLOW_PROTOCOL": "file:https"}}
         return await git(path, *args, **kwargs)
 
     monkeypatch.setattr(imports, "git", local_clone)
