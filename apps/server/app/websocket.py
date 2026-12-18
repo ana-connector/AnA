@@ -274,7 +274,7 @@ def build_adapter(
     settings_path = None
     permission_prompts = None
     if gate_token is not None and gate_enabled():
-        env = with_gate(env, GATE_URL, gate_token)
+        env = with_gate(env, CONTAINER_GATE_URL if command_prefix else GATE_URL, gate_token)
         settings_path = str(
             write_claude_settings(
                 ANA_STATE_DIR,
@@ -339,7 +339,7 @@ def build_codex_adapter(
             CODEX_SOURCE_HOME,
             python_executable=sys.executable,
         )
-        env = with_gate(env, GATE_URL, gate_token)
+        env = with_gate(env, CONTAINER_GATE_URL if command_prefix else GATE_URL, gate_token)
         env["CODEX_HOME"] = str(codex_home)
         hooks_enabled = True
     mcp_args, mcp_servers = codex_mcp(
@@ -420,7 +420,7 @@ def build_kimi_adapter(
     )
     env["KIMI_CODE_HOME"] = str(home)
     if gate_token is not None and gate_enabled():
-        env = with_gate(env, GATE_URL, gate_token)
+        env = with_gate(env, CONTAINER_GATE_URL if command_prefix else GATE_URL, gate_token)
     else:
         # Without a gate the hook would deny every call fail-closed, which for
         # a deliberately ungoverned run is not what the operator asked for.
@@ -494,7 +494,7 @@ def build_cursor_adapter(
     # not escape back to the real user home when HOME alone is not enough.
     env["XDG_CONFIG_HOME"] = str(home / ".config")
     if gate_token is not None and gate_enabled():
-        env = with_gate(env, GATE_URL, gate_token)
+        env = with_gate(env, CONTAINER_GATE_URL if command_prefix else GATE_URL, gate_token)
     mcp_servers = cursor_mcp(
         role,
         str(home),
@@ -553,7 +553,7 @@ def build_opencode_adapter(
     config_dir = home / ".config" / "ana-sessions" / uuid.uuid4().hex
     env["OPENCODE_CONFIG"] = str(config_dir / "ana.json")
     if gate_token is not None and gate_enabled():
-        env = with_gate(env, GATE_URL, gate_token)
+        env = with_gate(env, CONTAINER_GATE_URL if command_prefix else GATE_URL, gate_token)
     mcp_servers = opencode_mcp(
         role,
         str(home),
@@ -602,7 +602,7 @@ def build_ai_route_adapter(
     env["OPENCODE_CONFIG_DIR"] = str(config_dir)
     env["OPENCODE_CONFIG"] = str(config_dir / "ana.json")
     if gate_token is not None and gate_enabled():
-        env = with_gate(env, GATE_URL, gate_token)
+        env = with_gate(env, CONTAINER_GATE_URL if command_prefix else GATE_URL, gate_token)
     models = ai_route_models(key)
     selected = ai_route_model(model, models)
     if not models:
@@ -811,6 +811,7 @@ async def prepare_conversation(app, requested_id: str) -> ConversationSetup:
                     env={
                         "ANA_GATE_URL": CONTAINER_GATE_URL,
                         "ANA_GATE_TOKEN": "__token__",
+                        "ANA_GATE_ROLE": "worker" if worker_branch else "lead",
                     },
                 )
             except Exception as exc:  # noqa: BLE001 - a container that will not
@@ -1168,11 +1169,11 @@ async def _build_runner(
                 initial_worker["runtime_id"] = row[2]
                 secret_env = {**secret_env, "ANA_GATE_AGENT_ID": row[2]}
 
+    role = "worker" if worker_branch else "lead"
     gate_registry = app.state.gate_registry
     gate_session = gate_registry.register(
-        thread_id, _no_sink, workspace=workspace_dir
+        thread_id, _no_sink, workspace=workspace_dir, role=role,
     )
-    role = "worker" if worker_branch else "lead"
 
     adapters: dict = {}
     # Which CLIs the settings page has left switched on. A CLI that is off is
@@ -1209,6 +1210,7 @@ async def _build_runner(
                         env={
                             "ANA_GATE_URL": CONTAINER_GATE_URL,
                             "ANA_GATE_TOKEN": gate_session.token,
+                            "ANA_GATE_ROLE": role,
                             "CODEX_HOME": os.path.join(ANA_STATE_DIR, "codex_home"),
                         },
                     )
@@ -1231,6 +1233,7 @@ async def _build_runner(
                         env={
                             "ANA_GATE_URL": CONTAINER_GATE_URL,
                             "ANA_GATE_TOKEN": gate_session.token,
+                            "ANA_GATE_ROLE": role,
                             "KIMI_CODE_HOME": os.path.join(
                                 ANA_STATE_DIR,
                                 "kimi_home",
@@ -1367,6 +1370,7 @@ async def _build_runner(
                         exec_prefix(container_spec, env={
                             "ANA_GATE_URL": CONTAINER_GATE_URL,
                             "ANA_GATE_TOKEN": gate_session.token,
+                            "ANA_GATE_ROLE": role,
                             "CODEX_HOME": os.path.join(ANA_STATE_DIR, "codex_home"),
                         }) if container_spec is not None else None
                     ),

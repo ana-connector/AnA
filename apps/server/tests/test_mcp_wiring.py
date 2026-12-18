@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -130,6 +131,44 @@ def test_codex_adapter_passes_the_overrides_before_the_prompt(registry_path):
     argv = adapter._build_args("hi", None)
     assert argv[-1] == "hi"
     assert "mcp_servers.git.args=[]" in argv
+
+
+def test_codex_branch_launcher_keeps_gate_coordinates_with_a_reduced_env(tmp_path, monkeypatch):
+    import apps.server.app.websocket as ws
+
+    monkeypatch.setenv("ANA_MCP_REGISTRY", str(Path(__file__).resolve().parents[3] / "config/mcp.yaml"))
+    monkeypatch.setenv("ANA_MCP", "on")
+    monkeypatch.setenv("ANA_GOVERNANCE", "on")
+    monkeypatch.setenv("ANA_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(ws, "ANA_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(ws, "CODEX_SOURCE_HOME", str(tmp_path / "source"))
+    monkeypatch.setattr(ws, "GATE_URL", "http://host-gate.invalid")
+    monkeypatch.setattr(ws, "CONTAINER_GATE_URL", "http://container-gate.invalid")
+
+    def build(token, command_prefix=None):
+        adapter = ws.build_codex_adapter(token, command_prefix=command_prefix)
+        argv = adapter._build_args("merge", "synthetic-resumed-session")
+        assert all(token not in arg for arg in argv)
+        setting = "mcp_servers.branch.command="
+        return Path(json.loads(next(arg[len(setting):] for arg in argv if arg.startswith(setting))))
+
+    host = build("synthetic-host-token")
+    container = build("synthetic-container-token", ["docker", "exec", "synthetic"])
+    assert host != container
+
+    # Replace only the Python entry point so the launcher can report its
+    # synthetic gate coordinates without making a network or Docker call.
+    python = tmp_path / "python"
+    python.write_text('#!/bin/sh\nprintf "%s\\n" "$ANA_GATE_TOKEN" "$ANA_GATE_URL"\n')
+    python.chmod(0o700)
+    for launcher, token, host_type in (
+        (host, "synthetic-host-token", "host"),
+        (container, "synthetic-container-token", "container"),
+    ):
+        assert subprocess.check_output(
+            [str(launcher)], env={"PATH": f"{tmp_path}:/bin"}, text=True,
+        ).splitlines() == [token, f"http://{host_type}-gate.invalid"]
+        assert stat.S_IMODE(launcher.with_suffix(".env").stat().st_mode) == 0o600
 
 
 def test_lead_process_carries_the_worker_servers(registry_path):

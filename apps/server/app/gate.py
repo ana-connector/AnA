@@ -24,7 +24,7 @@ from packages.governance.subagent_scope import (
     violation as scope_violation,
 )
 from packages.governance.workspace import agent_state_prefixes, escaping_paths
-from packages.mcp.registry import load_registry
+from packages.mcp.registry import LEAD, load_registry
 from packages.orchestrator import timeline as timeline_blocks
 from packages.orchestrator.branch_names import conventional_problem
 from packages.orchestrator.branches import BranchError
@@ -488,19 +488,24 @@ class BranchMergeRequest(BaseModel):
     retire: bool = False
 
 
-async def _project_for_token(request: Request, token: str):
+async def _branch_context(request: Request, token: str, *, mutating: bool = False):
     """The project an agent may manage branches in, and nothing else.
 
-    Scoped exactly as schedules are. The token says which conversation is
-    calling; a *project's* agent manages that project, and a *branch's* agent
-    manages its parent project — otherwise a branch agent could not see even
-    itself, and could not finish the merge it was handed a conflict for.
+    The token identifies the lead's conversation. A project's lead manages
+    that project, and a branch's lead can manage its parent project, for
+    example to finish a merge it was handed a conflict for.
 
     Nothing here lets an agent reach a project it is not working in: that is
     the whole reason this goes through the gate rather than /workspaces."""
     session = request.app.state.gate_registry.get(token)
     if session is None:
         raise HTTPException(status_code=403, detail="unknown gate token")
+    if session.role != LEAD or "branch" not in load_registry().names_for(LEAD):
+        raise HTTPException(status_code=403, detail="branch tools require an authorized lead session")
+    if mutating and session.lead_scope is not None and not session.lead_scope.unrestricted:
+        # A branch operation can modify the whole checkout; an ID does not
+        # limit it to the paths granted by a restricted plan.
+        raise HTTPException(status_code=403, detail="branch changes require unrestricted workspace scope")
     caller = await get_workspace(request.app.state.pool, session.thread_id)
     if caller is None:
         raise HTTPException(status_code=404, detail="no such workspace")
@@ -509,11 +514,11 @@ async def _project_for_token(request: Request, token: str):
         if caller is None:
             raise HTTPException(status_code=404, detail="no such project")
     if caller.parent_id is None:
-        return caller
+        return session, caller
     project = await get_workspace(request.app.state.pool, caller.parent_id)
     if project is None:
         raise HTTPException(status_code=404, detail="no such project")
-    return project
+    return session, project
 
 
 async def _branch_in_project(request: Request, project, branch_id: str):
@@ -532,7 +537,7 @@ async def gate_list_branches(
     request: Request, x_ana_gate_token: str = Header(default="")
 ) -> dict:
     """This project and its feature branches."""
-    project = await _project_for_token(request, x_ana_gate_token)
+    _, project = await _branch_context(request, x_ana_gate_token)
     rows = await list_branches(request.app.state.pool, project.id)
     can, reason = await branch_capability(request.app.state.pool, project.id)
     return {
@@ -559,7 +564,7 @@ async def gate_create_branch(
     body: BranchCreateRequest,
     x_ana_gate_token: str = Header(default=""),
 ) -> dict:
-    project = await _project_for_token(request, x_ana_gate_token)
+    _, project = await _branch_context(request, x_ana_gate_token, mutating=True)
     problem = conventional_problem((body.branch or "").strip())
     if problem:
         raise HTTPException(status_code=422, detail=problem)
@@ -587,7 +592,7 @@ async def gate_rename_branch(
     The git branch name is the checkout's directory and the merge target, and
     moving those under a running agent is how a branch loses its work. The
     display name is what anyone actually reads."""
-    project = await _project_for_token(request, x_ana_gate_token)
+    _, project = await _branch_context(request, x_ana_gate_token, mutating=True)
     branch = await _branch_in_project(request, project, branch_id)
     if not body.name.strip():
         raise HTTPException(status_code=422, detail="branch name is required")
@@ -603,7 +608,7 @@ async def gate_merge_branch(
     body: BranchMergeRequest | None = None,
     x_ana_gate_token: str = Header(default=""),
 ) -> dict:
-    project = await _project_for_token(request, x_ana_gate_token)
+    session, project = await _branch_context(request, x_ana_gate_token, mutating=True)
     branch = await _branch_in_project(request, project, branch_id)
     options = body or BranchMergeRequest()
     runner = request.app.state.runners.get(branch.id)
@@ -616,13 +621,17 @@ async def gate_merge_branch(
             pass
     if (marker.is_file() and not completed) or (runner is not None and runner.busy):
         raise HTTPException(status_code=409, detail="브랜치 작업이 아직 진행 중입니다.")
-    session = request.app.state.gate_registry.get(x_ana_gate_token)
-    coordinator = session.project if session is not None else None
+    coordinator = session.project
     task = None
     integration_options = {}
     if coordinator is not None:
-        task = next((t for t in reversed(list(coordinator.state["tasks"].values()))
-                     if t.get("workspace_id") == branch.id), None)
+        await coordinator.load()
+        matching_tasks = [t for t in coordinator.state["tasks"].values()
+                          if t.get("workspace_id") == branch.id]
+        # JSONB does not preserve insertion order after a runner restarts.
+        # Reassigning a checkout marks its previous records superseded.
+        task = next((t for t in matching_tasks if t["status"] != "superseded"),
+                    matching_tasks[0] if matching_tasks else None)
         if task is not None:
             if task["status"] not in ("done", "integrated"):
                 raise HTTPException(status_code=409, detail="최신 요구사항의 작업 완료를 기다려야 합니다.")
@@ -643,6 +652,7 @@ async def gate_merge_branch(
     if task is not None:
         if outcome.status in ("merged", "empty"):
             task["status"] = "integrated"
+            task.pop("integration_error", None)
         else:
             task["integration_error"] = outcome.detail
         await coordinator.save()
@@ -666,7 +676,7 @@ async def gate_delete_branch(
     Refused while it holds commits the project does not have. `force` exists,
     but an agent reaching for it is deciding to destroy the only copy of that
     work, so the refusal is what it gets first."""
-    project = await _project_for_token(request, x_ana_gate_token)
+    _, project = await _branch_context(request, x_ana_gate_token, mutating=True)
     branch = await _branch_in_project(request, project, branch_id)
     try:
         await delete_branch(request.app.state.pool, branch.id, force=force)

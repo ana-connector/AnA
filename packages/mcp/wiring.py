@@ -83,8 +83,9 @@ def resolve_for_role(
         check_command=check_command,
     )
     # Some CLIs start MCP subprocesses with a reduced environment. The hook
-    # still sees the gate token, while ask_user can then send an empty token
-    # and get a 403. Put it in ask's owner-only launcher environment instead.
+    # still sees the gate token, while these ANA servers can then send an
+    # empty token and get a 403. Use their session-specific, owner-only
+    # launcher environments; never forward the token to external servers.
     token = (env or {}).get("ANA_GATE_TOKEN")
     if token:
         servers = [
@@ -92,7 +93,7 @@ def resolve_for_role(
                 key: value for key, value in (env or {}).items()
                 if key in ("ANA_GATE_TOKEN", "ANA_GATE_URL", "ANA_GATE_ROLE", "ANA_GATE_AGENT_ID")
             }})
-            if server.name in {"ask", "delegate"} else server
+            if server.name in {"ask", "delegate", "branch"} else server
             for server in servers
         ]
     return servers, skipped

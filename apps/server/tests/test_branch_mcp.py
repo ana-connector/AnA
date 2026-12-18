@@ -2,14 +2,23 @@
 import io
 import json
 import subprocess
+import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from apps.server.app import gate
 from apps.server.app.main import app
+from packages.governance.session import GateRegistry
+from packages.governance.subagent_scope import Scope
+from packages.mcp.servers import branch as branch_mcp
 from packages.mcp.servers.branch import CREATE, DELETE, LIST, MERGE, RENAME, handle
+from packages.orchestrator import branch_store, branches
 from packages.orchestrator.branch_store import create_branch
 from packages.orchestrator.workspaces import create_workspace, run_workspace_migrations
 
@@ -125,6 +134,117 @@ def test_a_dirty_project_result_names_the_retry(monkeypatch):
 # --- the gate endpoints, where the scoping lives ---------------------------
 
 
+@pytest.mark.asyncio
+async def test_merge_gate_preserves_permissions_and_records_integration(tmp_path, monkeypatch):
+    # Use a temporary Git repository and real merge logic; stub only workspace
+    # lookup and the persistence boundary so this test does not need Postgres.
+    folder = _repo(tmp_path / "proj")
+    checkout = await branches.create(str(folder), "worker", branch_name="fix/worker")
+    worker_path = Path(checkout.path)
+    (worker_path / "change.txt").write_text("worker changes", encoding="utf-8")
+    _git("add", "change.txt", cwd=worker_path)
+    _git("commit", "-m", "worker", cwd=worker_path)
+    marker = worker_path / ".ana" / "delegation-running.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text('{}', encoding="utf-8")
+
+    project = SimpleNamespace(id="project", path=str(folder), parent_id=None, conversation_of=None)
+    branch = SimpleNamespace(id="task-branch", name="worker", parent_id=project.id, path=checkout.path,
+                             branch=checkout.branch, base_branch=checkout.base_branch)
+    other = SimpleNamespace(id="other-branch", parent_id="other-project")
+    workspaces = {row.id: row for row in (project, branch, other)}
+
+    async def get_workspace(_pool, ident):
+        return workspaces.get(ident)
+
+    monkeypatch.setattr(gate, "get_workspace", get_workspace)
+    monkeypatch.setattr(branch_store, "get_workspace", get_workspace)
+    monkeypatch.setattr(gate, "load_secrets", AsyncMock(return_value=[]))
+    monkeypatch.setattr(gate.audit, "record_event", AsyncMock())
+    monkeypatch.setenv("ANA_MCP_REGISTRY", str(Path(__file__).resolve().parents[3] / "config/mcp.yaml"))
+
+    api = FastAPI()
+    api.include_router(gate.router)
+    api.state.pool = None
+    api.state.runners = {}
+    api.state.secret_cipher = None
+    registry = api.state.gate_registry = GateRegistry()
+    lead = registry.register(project.id, AsyncMock(), role="lead")
+    worker = registry.register(project.id, AsyncMock(), role="worker")
+    expired = registry.register(project.id, AsyncMock(), role="lead")
+    registry.unregister(expired.token)
+    verify = "git status --porcelain"
+    task = {"workspace_id": branch.id, "status": "done", "goal_id": "goal", "verify": verify}
+    # A reloaded JSONB document may enumerate the current record before an
+    # older, superseded assignment for the same workspace.
+    old_task = {**task, "status": "superseded"}
+    lead.project = SimpleNamespace(
+        state={"tasks": {"current": task, "old": old_task}, "goals": {"goal": {"verify": verify}}},
+        load=AsyncMock(), save=AsyncMock(),
+    )
+
+    with TestClient(api) as client:
+        def urlopen(request, *, timeout):
+            response = client.request(request.method, request.full_url,
+                                      headers=dict(request.header_items()), content=request.data)
+            if response.is_error:
+                raise urllib.error.HTTPError(request.full_url, response.status_code,
+                                             response.reason_phrase, None, io.BytesIO(response.content))
+            return io.BytesIO(response.content)
+
+        monkeypatch.setattr(branch_mcp.urllib.request, "urlopen", urlopen)
+        monkeypatch.setenv("ANA_GATE_URL", str(client.base_url))
+
+        def merge(session, branch_id=branch.id):
+            return client.post(f"/gate/branches/{branch_id}/merge", headers={"x-ana-gate-token": session.token})
+
+        def hook(session, role, **extra):
+            response = client.post("/gate/tool-call", headers={"x-ana-gate-token": session.token}, json={
+                "tool_name": "mcp__branch__merge_branch", "tool_input": {"id": branch.id}, "role": role, **extra,
+            })
+            assert response.status_code == 200
+            return response.json()
+
+        assert client.post("/gate/subagent", headers={"x-ana-gate-token": lead.token}, json={
+            "event": "SubagentStop", "agent_id": "synthetic-worker",
+        }).status_code == 200
+        assert hook(lead, "worker", agent_id="synthetic-worker")["rule_id"] == "mcp-scope"
+        assert merge(worker).status_code == 403
+        assert merge(expired).status_code == 403
+        monkeypatch.delenv("ANA_GATE_TOKEN", raising=False)
+        missing = branch_mcp._call_tool(MERGE, {"id": branch.id})
+        assert missing["isError"]
+        assert "refused (403)" in missing["content"][0]["text"]
+        assert "unknown gate token" in missing["content"][0]["text"]
+        assert merge(lead, other.id).status_code == 404
+        lead.lead_scope = Scope(mode="read")
+        assert hook(lead, "lead")["rule_id"] == "subagent-scope"
+        assert merge(lead).status_code == 403
+        lead.lead_scope = Scope(paths=("docs",))
+        assert merge(lead).status_code == 403
+        assert not (folder / "change.txt").exists()
+        lead.project.save.assert_not_awaited()
+
+        lead.lead_scope = None
+        assert hook(lead, "lead")["decision"] == "allow"
+        assert merge(lead).status_code == 409
+        lead.project.save.assert_not_awaited()
+        marker.write_text('{"result": {"status": "done"}}', encoding="utf-8")
+        (folder / "unfinished.txt").write_text("uncommitted user work", encoding="utf-8")
+        assert merge(lead).json()["status"] == "dirty"
+        assert task["status"] == "done" and task["integration_error"]
+        assert not (folder / "change.txt").exists()
+        (folder / "unfinished.txt").unlink()
+
+        monkeypatch.setenv("ANA_GATE_TOKEN", lead.token)
+        result = branch_mcp._call_tool(MERGE, {"id": branch.id})
+        assert not result["isError"] and result["content"][0]["text"] == "Merged into the project."
+        assert (folder / "change.txt").read_text(encoding="utf-8") == "worker changes"
+        assert task["status"] == "integrated" and "integration_error" not in task
+        assert old_task["status"] == "superseded"
+        assert lead.project.save.await_count == 2
+
+
 @pytest_asyncio.fixture
 async def workspace_pool(db_pool):
     await run_workspace_migrations(db_pool)
@@ -148,7 +268,7 @@ def _token_for(client, thread_id: str) -> str:
     async def send(_message: dict) -> None:
         return None
 
-    session = client.app.state.gate_registry.register(thread_id, send)
+    session = client.app.state.gate_registry.register(thread_id, send, role="lead")
     return session.token
 
 
