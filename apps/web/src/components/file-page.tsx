@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/components/markdown";
+import { SourceEditor } from "@/components/source-editor";
+import { SyntaxText } from "@/components/syntax-text";
+import { fileLanguage } from "@/lib/syntax";
 import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { PageShell } from "@/components/page-shell";
 import { ApiError, readWorkspaceFile, saveWorkspaceFile, workspaceFilePreviewUrl } from "@/lib/api";
@@ -17,6 +20,7 @@ export default function FilePage({ sessionId, path }: { sessionId: string; path:
   const markdown = /\.mdx?$/i.test(path);
   const image = /\.(png|jpe?g|gif|webp|avif|svg)$/i.test(path);
   const name = path.split("/").pop() ?? path;
+  const language = fileLanguage(path);
   const draftKey = `ana:file-draft:${sessionId}:${path}`;
 
   const reload = useCallback(async (discardDraft = false) => {
@@ -81,15 +85,11 @@ export default function FilePage({ sessionId, path }: { sessionId: string; path:
             <img src={workspaceFilePreviewUrl(sessionId, path)} alt={name} className="max-h-full max-w-full object-contain" />
           </div>
         ) : mode === "preview" ? (
-          <div className="min-h-0 flex-1 overflow-auto px-6 py-5">{markdown ? <Markdown>{content}</Markdown> : <pre className="whitespace-pre-wrap break-words font-mono text-sm">{content}</pre>}</div>
+          <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
+            {markdown ? <Markdown>{content}</Markdown> : <pre className="font-mono text-sm whitespace-pre-wrap wrap-anywhere"><SyntaxText source={content} language={language} /></pre>}
+          </div>
         ) : (
-          <textarea
-            aria-label={`${name} 편집`}
-            spellCheck={false}
-            value={content}
-            onChange={(event) => setContent(event.target.value)}
-            className="min-h-0 w-full flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-6 outline-none"
-          />
+          <SourceEditor name={name} source={content} language={language} onChange={setContent} />
         )}
       </div>
     </PageShell>

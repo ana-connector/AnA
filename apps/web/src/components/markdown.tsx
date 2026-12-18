@@ -1,10 +1,38 @@
 "use client";
 
-import { memo } from "react";
-import ReactMarkdown from "react-markdown";
+import { memo, useEffect, useState } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { SyntaxText } from "@/components/syntax-text";
 import { useTabs } from "@/components/tabs";
 import { browserHref, isLoopback, previewLabel } from "@/lib/preview";
+import { fenceLanguage } from "@/lib/syntax";
+
+function FenceText({ source, language }: { source: string; language: string | undefined }) {
+  const [settled, setSettled] = useState(source);
+  useEffect(() => {
+    if (!language || settled === source) return;
+    // Streaming text stays current; only recolor once the fence stops changing.
+    const timer = setTimeout(() => setSettled(source), 140);
+    return () => clearTimeout(timer);
+  }, [language, settled, source]);
+  return <SyntaxText source={source} language={settled === source ? language : undefined} />;
+}
+
+const CodeBlock: NonNullable<Components["pre"]> = ({ children, node }) => {
+  const code = node?.children[0];
+  const value = code?.type === "element" && code.tagName === "code" && code.children[0];
+  const classes = code?.type === "element" ? code.properties.className : undefined;
+  const label = Array.isArray(classes) ? classes.find((name) => typeof name === "string" && name.startsWith("language-")) : undefined;
+  return (
+    // Long lines scroll within the block, including with a keyboard.
+    <pre tabIndex={0} className="overflow-x-auto rounded-lg border bg-muted/60 px-4 py-3 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">
+      {value && value.type === "text" ? <code className="font-mono text-[13px]">
+        <FenceText source={value.value} language={fenceLanguage(typeof label === "string" ? label.slice(9) : undefined)} />
+      </code> : children}
+    </pre>
+  );
+};
 
 /** Agent replies are markdown — code fences, lists, tables — so they are
  *  rendered rather than shown as literal asterisks and backticks.
@@ -57,37 +85,12 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
               {children}
             </blockquote>
           ),
-          code: ({ className, children, ...props }) => {
-            // Fenced blocks arrive with a language class; inline code does not.
-            const isBlock = Boolean(className?.startsWith("language-"));
-            if (isBlock) {
-              return (
-                <code className="font-mono text-[13px]" {...props}>
-                  {children}
-                </code>
-              );
-            }
-            return (
-              <code
-                className="rounded bg-foreground/10 px-1 py-0.5 font-mono text-[0.85em]"
-                {...props}
-              >
-                {children}
-              </code>
-            );
-          },
-          pre: ({ children }) => (
-            // Its own scroll container: a long line must not widen the bubble
-            // and push the whole column sideways. Focusable with it, because a
-            // region you can only scroll with a pointer is a region a keyboard
-            // cannot read.
-            <pre
-              tabIndex={0}
-              className="overflow-x-auto rounded-lg border bg-muted/60 px-4 py-3 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-            >
+          code: ({ children }) => (
+            <code className="rounded bg-foreground/10 px-1 py-0.5 font-mono text-[0.85em]">
               {children}
-            </pre>
+            </code>
           ),
+          pre: CodeBlock,
           table: ({ children }) => (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-xs">{children}</table>
