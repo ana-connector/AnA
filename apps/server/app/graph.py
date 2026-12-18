@@ -23,6 +23,7 @@ from packages.orchestrator.breaker import (
     enabled_chain,
     is_auth_failure,
     is_usage_limit,
+    is_usage_limit_notice,
     is_recoverable_failure,
     next_rung,
     rate_limit_exceeded,
@@ -769,9 +770,12 @@ async def _stream_turn(
                 # perfectly successful result whose entire content is that
                 # sentence. A reply that is *only* a limit message is a limit
                 # message.
-                looks_like_failure = is_recoverable_failure(event.text)
                 whole_reply = outcome.response_text.strip() in ("", event.text.strip())
-                if looks_like_failure and (event.is_error or whole_reply):
+                looks_like_failure = (
+                    is_recoverable_failure(event.text) if event.is_error else
+                    whole_reply and is_usage_limit_notice(event.text)
+                )
+                if looks_like_failure:
                     outcome.usage_limited = is_usage_limit(event.text)
                     outcome.error_text = event.text
             if event.type == "error":

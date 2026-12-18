@@ -9,6 +9,7 @@ from packages.orchestrator.breaker import (
     is_auth_failure,
     is_recoverable_failure,
     is_usage_limit,
+    is_usage_limit_notice,
     next_rung,
     rate_limit_exceeded,
     thread_budget_exceeded,
@@ -47,6 +48,28 @@ def test_ordinary_failures_are_not_usage_limits(text):
     # A wrong request must surface as an error, not silently cost a retry on
     # another provider.
     assert is_usage_limit(text) is False
+
+
+@pytest.mark.parametrize("text", [
+    "Fable 5 requires usage credits. Run /usage-credits to continue.",
+    "Claude AI usage limit reached",
+    "You've hit your session limit · resets 3:20am (UTC)",
+    "You've reached your 5-hour limit. Resets at 12:00 UTC",
+])
+def test_standalone_successful_limit_notices(text):
+    assert is_usage_limit_notice(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Return HTTP 429 when the quota is exhausted.",
+    "Use rate limits and Retry-After to select the next provider.",
+    "Your credit balance is stored in the database.",
+    'The CLI says "Claude AI usage limit reached" when its quota runs out.',
+    "Fable 5 requires usage credits. Here is how to build a free alternative.",
+    "API Error: 429 is an example response, not a live failure.",
+])
+def test_answers_about_limits_are_not_provider_notices(text):
+    assert not is_usage_limit_notice(text)
 
 
 @pytest.mark.parametrize("text", [

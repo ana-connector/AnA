@@ -433,6 +433,34 @@ class CreditlessAdapter(AgentAdapter):
         return None
 
 
+@pytest.mark.parametrize("answer", [
+    "저라면 OpenAI 호환 엔드포인트 하나에 free/chat 모델 별칭을 두겠습니다.\n\n"
+    "Groq와 OpenRouter의 무료 한도를 관리하고, `429`면 Retry-After까지 "
+    "해당 공급자를 건너뛰세요. 모든 후보가 소진되면 `429`를 반환합니다.",
+    "Apply a rate limit to each provider.",
+    "Configure the quota per workspace.",
+])
+async def test_successful_answer_about_limits_does_not_fail_over(db_pool, answer):
+    class AdviceAdapter(CreditlessAdapter):
+        async def run_stream(self, prompt, session_id=None):
+            yield AdapterEvent(type="text", text=answer, session_id="advice-sid")
+            yield AdapterEvent(type="result", text=answer, session_id="advice-sid")
+
+    fallback = WorkingAdapter("tapie")
+
+    def factory(agent, auth_mode=None, model=None, effort=None):
+        return AdviceAdapter() if agent == "claude" else fallback
+
+    frames, values = await _run(
+        build_graph(InMemorySaver()), _config(db_pool, factory, "fo-limit-advice")
+    )
+
+    assert values["response_text"] == answer
+    assert not fallback.calls
+    assert not any(frame["type"] == "failover" for frame in frames)
+    assert sum(frame["type"] == "result" for frame in frames) == 1
+
+
 @pytest.mark.asyncio
 async def test_a_reply_that_is_only_a_limit_message_fails_over(db_pool):
     working = WorkingAdapter("tapie")

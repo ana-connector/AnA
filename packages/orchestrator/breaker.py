@@ -113,6 +113,26 @@ def is_usage_limit(text: str) -> bool:
     return bool(text) and bool(_USAGE_LIMIT_RE.search(text))
 
 
+def is_usage_limit_notice(text: str) -> bool:
+    """Recognize standalone CLI notices returned with a successful exit.
+
+    The broad error matcher must never classify ordinary model answers:
+    advice about quotas, HTTP 429, or rate limits is still a valid answer.
+    Only known provider notices qualify without a structured error flag.
+    """
+    return bool(re.fullmatch(
+        r"(?:"
+        r"[\w .-]{1,80} requires (?:usage )?credits[.!]?"
+        r"(?: Run /[\w-]+(?: to continue)?\.?)?"
+        r"|Claude AI usage limit reached[.!]?"
+        r"|You(?:'ve| have) (?:hit|reached) your (?:session|weekly|usage|5-hour) limit"
+        r"(?:[.!]?|[ .·—-]+resets?[^\n]{1,100})"
+        r")",
+        text.strip(),
+        re.IGNORECASE,
+    ))
+
+
 def is_auth_failure(text: str) -> bool:
     """A provider rejected this CLI's credentials or account."""
     return bool(text) and bool(_AUTH_FAILURE_RE.search(text))
