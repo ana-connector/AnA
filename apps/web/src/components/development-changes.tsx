@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { FileDiffIcon, GitCommitHorizontalIcon, GitMergeIcon, RefreshCwIcon, UploadIcon, WrapTextIcon } from "lucide-react";
 import { SelectionRail, WorkspaceAction } from "@/components/workbench-controls";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { renderSyntax } from "@/components/syntax-text";
 import { dev, devWrite, type ChangeMode, type GitChange } from "@/lib/development";
+import { fileLanguage, tokenize, type SyntaxRun } from "@/lib/syntax";
 import { publishWorkspaceChange } from "@/lib/workspace-changes";
 import { cn } from "@/lib/utils";
 
@@ -35,6 +37,44 @@ function patchLines(patch: string) {
   });
 }
 
+type PatchRow = ReturnType<typeof patchLines>[number] & { syntax?: SyntaxRun[] };
+
+function highlightPatch(patch: string, language: string | undefined): PatchRow[] {
+  const rows: PatchRow[] = patchLines(patch);
+  if (!language || patch.length > 40_000) return rows;
+
+  function colorSide(side: PatchRow[], show: (row: PatchRow) => boolean) {
+    // Reconstruct each side of this hunk so multiline constructs can continue
+    // over context rows. Never feed Git's prefixes or metadata to the grammar.
+    const runs = tokenize(side.map((row) => row.text.slice(1)).join("\n"), language);
+    if (!runs) return;
+    let line = 0;
+    for (const { text, tone } of runs) {
+      for (const [index, part] of text.split("\n").entries()) {
+        if (index) line++;
+        const row = side[line];
+        if (row && part && show(row)) (row.syntax ??= [{ text: row.text[0] }]).push({ text: part, tone });
+      }
+    }
+  }
+
+  let old: PatchRow[] = [];
+  let next: PatchRow[] = [];
+  for (const row of rows) {
+    if (row.text.startsWith("@@ ")) {
+      colorSide(old, (row) => row.side === "old");
+      colorSide(next, () => true);
+      old = [];
+      next = [];
+    }
+    if (row.side === "old" || (row.side === "new" && row.text.startsWith(" "))) old.push(row);
+    if (row.side === "new") next.push(row);
+  }
+  colorSide(old, (row) => row.side === "old");
+  colorSide(next, () => true);
+  return rows;
+}
+
 type DiffAnchor = { line: number; side: "old" | "new" };
 
 export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }: {
@@ -48,7 +88,7 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
   const [selected, setSelected] = useState("");
   const [staged, setStaged] = useState(false);
   const [wrap, setWrap] = useState(true);
-  const [patch, setPatch] = useState<string | null>(null);
+  const [loadedPatch, setPatch] = useState<{ path: string; text: string } | null>(null);
   const [revision, setRevision] = useState(0);
   const [message, setMessage] = useState("");
   const [anchor, setAnchor] = useState<DiffAnchor>();
@@ -62,6 +102,8 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
     ? files.filter((file) => file.index !== " " && file.index !== "?")
     : files;
   const path = displayedFiles.some((item) => item.path === selected) ? selected : displayedFiles[0]?.path ?? "";
+  const patch = loadedPatch?.path === path ? loadedPatch.text : null;
+  const rows = useMemo(() => patch ? highlightPatch(patch, fileLanguage(path)) : [], [patch, path]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -84,8 +126,8 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
     const controller = new AbortController();
     const query = new URLSearchParams({ mode: staged && mode === "working" ? "staged" : mode, ref: compare, path });
     void dev<{ patch: string }>(workspaceId, `/diff?${query}`, { signal: controller.signal })
-      .then(({ patch }) => { if (!controller.signal.aborted) setPatch(patch); })
-      .catch((cause: Error) => { if (!controller.signal.aborted) { setPatch(""); setError(cause.message); } });
+      .then(({ patch }) => { if (!controller.signal.aborted) setPatch({ path, text: patch }); })
+      .catch((cause: Error) => { if (!controller.signal.aborted) { setPatch({ path, text: "" }); setError(cause.message); } });
     return () => controller.abort();
   }, [workspaceId, mode, compare, path, staged, revision]);
 
@@ -231,7 +273,7 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
           </div>
           <div className="max-h-[min(58vh,37rem)] min-w-0 overflow-auto py-1 font-mono text-[13px] leading-relaxed"
             aria-label="코드 diff" tabIndex={0}>
-            {patch ? patchLines(patch).map((row, index) => <div key={index} data-wrap={wrap}
+            {patch ? rows.map((row, index) => <div key={index} data-wrap={wrap}
               className={cn("review-diff-row", row.side === "new" && row.text.startsWith("+") && "bg-emerald-500/10",
                 row.side === "old" && "bg-rose-500/10", row.text.startsWith("@@") && "bg-muted/70 text-muted-foreground")}>
               {row.line && row.side ? <button type="button"
@@ -240,7 +282,7 @@ export function DevelopmentChanges({ workspaceId, isBranch, onActivity, onAsk }:
                 className="border-r px-1.5 text-right tabular-nums text-muted-foreground hover:bg-accent aria-pressed:bg-primary/15 aria-pressed:text-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                 onClick={() => { if (row.line && row.side) setAnchor({ line: row.line, side: row.side }); }}>{row.line}</button>
                 : <span className="border-r border-transparent" />}
-              <code className="min-w-0 px-2 py-0.5 whitespace-pre-wrap wrap-anywhere">{row.text}</code>
+              <code className="min-w-0 px-2 py-0.5 whitespace-pre-wrap wrap-anywhere">{renderSyntax(row.syntax, row.text)}</code>
             </div>) : <p role="status" className="p-3 text-muted-foreground">{patch === null ? "diff 불러오는 중…" : "텍스트 diff가 없습니다."}</p>}
           </div>
           <form className="space-y-2.5 border-t p-3 sm:p-4" onSubmit={(event) => void saveReview(event, false)}>

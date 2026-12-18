@@ -100,6 +100,11 @@
   --foreground: oklch(0.21 0 0);
   --scrollbar-thumb: oklch(0.68 0 0);
   --scrollbar-thumb-hover: oklch(0.55 0 0);
+  --syntax-comment: #4f5b69;
+  --syntax-keyword: #6e2891;
+  --syntax-string: #1e623c;
+  --syntax-literal: #8b4214;
+  --syntax-name: #18578c;
 }
 
 .dark {
@@ -140,6 +145,40 @@
   --sidebar-ring: oklch(0.62 0.09 265);
   --scrollbar-thumb: oklch(0.48 0 0);
   --scrollbar-thumb-hover: oklch(0.62 0 0);
+  --syntax-comment: #aab6c5;
+  --syntax-keyword: #dfa9f8;
+  --syntax-string: #a6dda9;
+  --syntax-literal: #f2b587;
+  --syntax-name: #9acaf6;
+}
+
+[data-syntax="comment"] { color: var(--syntax-comment); }
+[data-syntax="keyword"] { color: var(--syntax-keyword); }
+[data-syntax="string"] { color: var(--syntax-string); }
+[data-syntax="literal"] { color: var(--syntax-literal); }
+[data-syntax="name"] { color: var(--syntax-name); }
+
+/* Keep the mirror's wrapping and glyph metrics identical to the textarea. */
+.source-editor-content {
+  @apply px-5 py-4 font-mono text-sm leading-6 whitespace-pre-wrap;
+  overflow-wrap: break-word;
+  font-variant-ligatures: none;
+}
+
+@media (forced-colors: none) {
+  .source-editor[data-highlighted="true"] textarea {
+    color: transparent;
+    caret-color: var(--foreground);
+  }
+
+  .source-editor[data-highlighted="true"] textarea::selection {
+    color: var(--primary-foreground);
+    background: var(--primary);
+  }
+}
+
+@media (forced-colors: active) {
+  .source-editor pre { display: none; }
 }
 
 @layer base {
