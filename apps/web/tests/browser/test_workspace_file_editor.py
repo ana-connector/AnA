@@ -232,6 +232,79 @@ def test_workspace_file_editor():
         assert not errors, errors
 
 
+def test_workspace_file_editor_mixed_endings():
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=os.environ.get("ANA_TEST_CHROMIUM"))
+        page = browser.new_page()
+        original = "const disk = 1;\r\n// second\n// third"
+        attempts = []
+
+        def api(route):
+            if route.request.is_navigation_request():
+                route.continue_()
+            elif urlsplit(route.request.url).path.endswith("/files/content"):
+                if route.request.method == "PUT":
+                    attempts.append(route.request.post_data_json)
+                    route.fulfill(json={"revision": "r2"})
+                else:
+                    route.fulfill(json={"content": original, "revision": "r1"})
+            else:
+                route.fulfill(json={"workspaces": [], "tasks": [], "requests": [], "agents": {}})
+
+        page.route(re.compile(r"/(?:workspaces|settings|development|models|usage|agents)(/|\?|$)"), api)
+        href = f"/files/{WORKSPACE}/example.ts"
+        page.goto(f"{WEB}{href}")
+        code = page.get_by_role("textbox", name="example.ts 편집")
+        lines = code.locator(".cm-line")
+        save = page.get_by_role("button", name="저장", exact=True)
+        dot = page.locator('[data-slot="unsaved-dot"]')
+        draft_key = f"ana:file-draft-v2:{href}"
+        expect(lines).to_have_text(original.splitlines())
+        code.press("Control+Home")
+        code.press("End")
+        code.press("Delete")
+        expect(save).to_be_enabled()
+        expect(dot).to_be_visible()
+        code.press("Control+z")
+        expect(lines).to_have_text(original.splitlines())
+        expect(save).to_be_disabled()
+        expect(dot).to_have_count(0)
+        assert page.evaluate("key => sessionStorage.getItem(key)", draft_key) is None
+        code.press("Control+y")
+        expect(lines).to_have_text(["const disk = 1;// second", "// third"])
+        expect(save).to_be_enabled()
+        code.press("Control+z")
+
+        # Redo an inserted CRLF, then remove both CRLFs in one history entry.
+        code.press("Control+Home")
+        code.press("End")
+        code.press("Enter")
+        code.press("Control+z")
+        expect(save).to_be_disabled()
+        code.press("Control+y")
+        with_blank = ["const disk = 1;", "", "// second", "// third"]
+        expect(lines).to_have_text(with_blank)
+        code.press("Control+Home")
+        code.press("End")
+        page.keyboard.press("Delete")
+        page.keyboard.press("Delete")
+        expect(lines).to_have_text(["const disk = 1;// second", "// third"])
+        code.press("Control+z")
+        expect(lines).to_have_text(with_blank)
+        code.press("Control+y")
+        expect(lines).to_have_text(["const disk = 1;// second", "// third"])
+        code.press("Control+z")
+
+        code.press("Control+End")
+        page.keyboard.insert_text(" edited")
+        expect(save).to_be_enabled()
+        assert attempts == []
+        code.press("Control+s")
+        expect(save).to_be_disabled()
+        assert attempts == [{"content": "const disk = 1;\r\n\r\n// second\n// third edited", "revision": "r1"}]
+
+
 if __name__ == "__main__":
     test_workspace_file_editor()
-    print("PASS file modes, dirty tabs, manual and delayed saves, 409, reviewed AI request, and explicit discard")
+    test_workspace_file_editor_mixed_endings()
+    print("PASS file modes, dirty tabs, manual and delayed saves, 409, reviewed AI request, explicit discard, and mixed line endings")
