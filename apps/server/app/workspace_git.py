@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
-from apps.server.app.github_credentials import github_credentials
+from apps.server.app.github_credentials import GITHUB_CREDENTIAL_CONFIG, GITHUB_TOKEN_NAMES, github_credentials
 
 from packages.orchestrator import branches, worktrees
 from packages.orchestrator.workspaces import create_workspace, list_branches
@@ -27,11 +27,12 @@ def github_url(value: str) -> str:
 async def git(path: str, *args: str, allowed=(0,), limit=PATCH_LIMIT,
               timeout: float = 45, env: dict | None = None) -> str:
     """Read bounded output and treat a literal git path as a single pathspec."""
+    inherited = {key: value for key, value in os.environ.items() if key not in GITHUB_TOKEN_NAMES}
     try:
         process = await asyncio.create_subprocess_exec(
             "git", "--literal-pathspecs", *args, cwd=path,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(env or {})},
+            env={**inherited, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(env or {})},
             start_new_session=True,
         )
     except OSError as exc:
@@ -58,8 +59,11 @@ async def git(path: str, *args: str, allowed=(0,), limit=PATCH_LIMIT,
 
 
 async def authenticated_git(path: str, *args: str, token: str = "", remote: str = "origin") -> str:
-    options = ("--push",) if args and args[0] == "push" else ()
-    origin = (await git(path, "remote", "get-url", *options, remote)).strip()
+    options = ("--push", "--all") if args[0] == "push" else ()
+    urls = (await git(path, "remote", "get-url", *options, remote)).splitlines()
+    if len(urls) != 1:
+        raise HTTPException(409, "Git 작업에는 원격 대상 주소가 하나만 필요합니다.")
+    origin = urls[0].strip()
     try:
         github_url(origin)
         is_github = origin.startswith("https://github.com/")
@@ -68,8 +72,8 @@ async def authenticated_git(path: str, *args: str, token: str = "", remote: str 
     if not is_github:
         return await git(path, *args, timeout=300)
     try:
-        with github_credentials(token) as environment:
-            config = ("-c", "credential.helper=", "-c", "credential.username=x-access-token") if token else ()
+        with github_credentials(origin, token) as environment:
+            config = GITHUB_CREDENTIAL_CONFIG if token else ()
             return await git(path, *config, *args, timeout=300, env=environment)
     except HTTPException as exc:
         detail = str(exc.detail).replace(token, "[REDACTED]") if token else str(exc.detail)
@@ -227,7 +231,8 @@ async def git_action(workspace, action: str, path: str, message: str, *, token: 
         branch = await worktrees.current_branch(root)
         if not branch:
             raise HTTPException(422, "현재 체크아웃에 푸시할 브랜치가 없습니다.")
-        await authenticated_git(root, "push", "--set-upstream", "origin", f"HEAD:refs/heads/{branch}", token=token)
+        await authenticated_git(root, "push", "--no-follow-tags", "--recurse-submodules=no", "--set-upstream",
+                                "origin", f"HEAD:refs/heads/{branch}", token=token)
         return {"branch": branch, "commit": (await git(root, "rev-parse", "HEAD")).strip()}
 
 
