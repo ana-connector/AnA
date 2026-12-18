@@ -364,7 +364,7 @@ async def test_an_unrenderable_label_is_refused_instead_of_named_feat_work(works
     project = await create_workspace(workspace_pool, name="proj", path=str(repo))
 
     for label in ("가나다", "쿼카 도입", "!!!"):
-        with pytest.raises(BranchError, match="브랜치 이름을 직접 지정"):
+        with pytest.raises(BranchError, match="영어 이름을 직접 지정"):
             await create_branch(workspace_pool, project_id=project.id, name=label)
 
     assert await list_branches(workspace_pool, project.id) == []
