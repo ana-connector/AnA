@@ -70,7 +70,7 @@ servers:
     env:
       GITHUB_PERSONAL_ACCESS_TOKEN: "{secret:GITHUB_PERSONAL_ACCESS_TOKEN}"
     requires_env: [GITHUB_PERSONAL_ACCESS_TOKEN]
-    roles: [worker]
+    roles: [lead, worker]
     enabled: true
 
   # ④ Ask — ANA's own server, available to every agent role.
