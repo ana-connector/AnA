@@ -23,6 +23,31 @@ def _adapter(tmp_path, **kwargs) -> CodexAdapter:
     return adapter
 
 
+async def test_large_prompt_is_sent_over_stdin_for_fresh_and_resumed_turns(tmp_path):
+    prompt = "긴 인계 내용\n" * 20000
+    adapter = _adapter(tmp_path, system_prompt="역할 지시")
+    expected = f"[시스템 지시]\n역할 지시\n\n{prompt}"
+    script = (
+        "import json,sys\n"
+        "assert sys.argv[-1] == '-'\n"
+        "text=sys.stdin.read()\n"
+        "print(json.dumps({'type':'item.completed','item':"
+        "{'type':'agent_message','text':text}}))\n"
+        "print(json.dumps({'type':'turn.completed'}))\n"
+    )
+    adapter._extra_args_prefix = ["-c", script]
+    for session_id in (None, "existing-session"):
+        try:
+            events = await asyncio.wait_for(
+                _collect(adapter.run_stream(prompt, session_id=session_id)), timeout=5,
+            )
+            assert events[-1].type == "result"
+            assert events[-1].text == expected
+            assert not events[-1].is_error
+        finally:
+            await adapter.terminate()
+
+
 def test_build_args_fresh_session_bypasses_sandbox(tmp_path):
     adapter = _adapter(tmp_path)
     args = adapter._build_args("hello", None)

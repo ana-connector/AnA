@@ -54,6 +54,7 @@ containers are on.
 import asyncio
 import json
 import os
+import signal
 from functools import lru_cache
 from typing import AsyncIterator, Optional
 
@@ -136,7 +137,9 @@ class OpenCodeAdapter(AgentAdapter):
         self._process: Optional[asyncio.subprocess.Process] = None
         self._extra_args_prefix: list[str] = []
 
-    def _build_args(self, prompt: str, session_id: Optional[str]) -> list[str]:
+    def _build_args(
+        self, prompt: str, session_id: Optional[str], *, stdin_prompt: bool = False,
+    ) -> list[str]:
         args = [*self.command_prefix, self.executable, *self._extra_args_prefix]
         args += [
             "run",
@@ -164,7 +167,8 @@ class OpenCodeAdapter(AgentAdapter):
         # After `--`, so a prompt that happens to start with a dash is a
         # message rather than an unknown flag. The CLI joins the positional
         # message and everything past `--` into one prompt.
-        args += ["--", text]
+        if not stdin_prompt:
+            args += ["--", text]
         return args
 
     async def run_stream(
@@ -195,18 +199,32 @@ class OpenCodeAdapter(AgentAdapter):
     async def _run_once(
         self, prompt: str, session_id: Optional[str]
     ) -> AsyncIterator[AdapterEvent]:
-        args = self._build_args(prompt, session_id)
+        # Linux limits each argv string as well as the combined argv size.
+        # Project state and worker reports can exceed that limit; OpenCode
+        # accepts the same message over stdin without truncating its context.
+        text = (
+            f"[시스템 지시]\n{self.system_prompt}\n\n{prompt}"
+            if self.system_prompt else prompt
+        )
+        args = self._build_args(prompt, session_id, stdin_prompt=True)
         resolved_session_id = session_id
 
         self._process = await asyncio.create_subprocess_exec(
             *args,
             cwd=self.workspace_dir,
             env=self.env,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=10 * 1024 * 1024,
+            start_new_session=True,
         )
+
+        assert self._process.stdin is not None
+        self._process.stdin.write(text.encode("utf-8"))
+        # Closing flushes the write buffer and delivers EOF. Leaving stdin
+        # open would make the CLI wait forever for the rest of the message.
+        self._process.stdin.close()
 
         assert self._process.stdout is not None
         stderr_task = (
@@ -294,6 +312,22 @@ class OpenCodeAdapter(AgentAdapter):
                 step_cost = part.get("cost")
                 if isinstance(step_cost, (int, float)):
                     cost_usd += float(step_cost)
+                if part.get("reason") == "stop":
+                    # The model has finished. A standalone server or its MCP
+                    # children can keep the pipes open after this event; EOF
+                    # is not the completion signal for a successful turn.
+                    if stderr_task is not None:
+                        stderr_task.cancel()
+                        await asyncio.gather(stderr_task, return_exceptions=True)
+                    try:
+                        yield AdapterEvent(
+                            type="result", text="".join(answer),
+                            session_id=resolved_session_id, is_error=failed,
+                            usage=dict(totals), cost_usd=cost_usd,
+                        )
+                    finally:
+                        await self.terminate()
+                    return
                 continue
 
             if event_type == "error":
@@ -364,10 +398,21 @@ class OpenCodeAdapter(AgentAdapter):
         )
 
     async def terminate(self) -> None:
-        if self._process is not None and self._process.returncode is None:
-            self._process.terminate()
+        process = self._process
+        if process is None:
+            return
+        # The CLI wrapper and its standalone/MCP children share these pipes.
+        # Stopping only the wrapper can leave EOF and process.wait() blocked.
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        if process.returncode is None:
             try:
-                await asyncio.wait_for(self._process.wait(), timeout=5)
+                await asyncio.wait_for(process.wait(), timeout=5)
             except asyncio.TimeoutError:
-                self._process.kill()
-                await self._process.wait()
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await process.wait()

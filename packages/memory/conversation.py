@@ -5,10 +5,10 @@ from dataclasses import dataclass, field
 
 # This budgets ANA's conversation text, independently of model-specific system
 # prompts and tool output. A byte-based estimate works across CLI tokenizers
-# and bounds the history passed as a single CLI argument.
-CONTEXT_LIMIT = 128_000
-_RECENT_TARGET = 104_000
-_SUMMARY_TARGET = 20_000
+# and leaves room for native session history, system prompts and tool results.
+CONTEXT_LIMIT = 32_000
+_RECENT_TARGET = 24_000
+_SUMMARY_TARGET = 6_000
 _ELLIPSIS = "\n...\n"
 
 
@@ -41,8 +41,8 @@ class ConversationContext:
         if tokens > _RECENT_TARGET:
             self.shortened_through = turn_id
             text = (
-                f"User: {_excerpt(prompt, 8_000)}\n"
-                f"{agent}: {_excerpt(response, 96_000)}\n\n"
+                f"User: {_excerpt(prompt, 2_000)}\n"
+                f"{agent}: {_excerpt(response, 22_000)}\n\n"
             )
             tokens = estimate_tokens(text)
         self.recent.append((turn_id, text, tokens))
@@ -52,19 +52,23 @@ class ConversationContext:
     def compact(self, request: str = "", *, budget: int = CONTEXT_LIMIT) -> None:
         # Leave room for the current request when possible. The request itself
         # always goes to the CLI in full.
-        limit = max(_SUMMARY_TARGET, budget - estimate_tokens(request))
+        limit = max(0, budget - estimate_tokens(request))
         if self.recent_tokens + estimate_tokens(self.summary) <= limit:
             return
-        target = min(_RECENT_TARGET, max(0, limit - _SUMMARY_TARGET))
+        summary_target = min(_SUMMARY_TARGET, limit)
+        target = min(_RECENT_TARGET, max(0, limit - summary_target))
         excerpts = []
         while self.recent and self.recent_tokens > target:
             self.through, text, tokens = self.recent.popleft()
             self.recent_tokens -= tokens
             excerpts.append(_excerpt(text.strip(), 240))
         combined = "\n\n".join(part for part in (self.summary, *excerpts) if part)
-        self.summary = _excerpt(combined, _SUMMARY_TARGET)
+        self.summary = _excerpt(combined, summary_target) if summary_target else ""
 
     def attach(self, request: str) -> str:
+        # Augmented requests include project state and worker reports that
+        # were not present when the conversation was first loaded.
+        self.compact(request)
         if not self.recent and not self.summary:
             return request
         sections = ["[ANA HANDOFF] Conversation history for reference. Follow the current request."]
@@ -108,11 +112,11 @@ async def load_conversation_context(pool, thread_id: str) -> ConversationContext
             await cursor.execute(
                 """
                 SELECT id, agent,
-                       CASE WHEN length(prompt) > 24000
-                            THEN left(prompt, 12000) || E'\\n...\\n' || right(prompt, 12000)
+                       CASE WHEN length(prompt) > 6000
+                            THEN left(prompt, 3000) || E'\\n...\\n' || right(prompt, 3000)
                             ELSE prompt END,
-                       CASE WHEN length(response) > 288000
-                            THEN left(response, 144000) || E'\\n...\\n' || right(response, 144000)
+                       CASE WHEN length(response) > 66000
+                            THEN left(response, 33000) || E'\\n...\\n' || right(response, 33000)
                             ELSE response END
                 FROM turns WHERE thread_id = %s AND id > %s
                 ORDER BY id

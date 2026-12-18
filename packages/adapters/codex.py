@@ -177,16 +177,16 @@ class CodexAdapter(AgentAdapter):
         self, prompt: str, session_id: Optional[str] = None
     ) -> AsyncIterator[AdapterEvent]:
         args = self._build_args(prompt, session_id)
+        # Context and handoff reports can exceed Linux's per-argument limit.
+        # Both exec and exec resume accept '-' to read the prompt from stdin.
+        stdin_text = args[-1]
+        args[-1] = "-"
 
         self._process = await asyncio.create_subprocess_exec(
             *args,
             cwd=self.workspace_dir,
             env=self.env,
-            # `codex exec` appends piped stdin to the prompt as an <stdin>
-            # block, and blocks waiting for EOF when stdin is an open pipe
-            # ("Reading additional input from stdin..."). DEVNULL is what
-            # keeps a turn from hanging forever before it starts.
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             # Same 10 MiB rationale as ClaudeCodeAdapter: a single JSONL line
@@ -198,6 +198,10 @@ class CodexAdapter(AgentAdapter):
             # thread-store writer lock held by the native child.
             start_new_session=True,
         )
+
+        assert self._process.stdin is not None
+        self._process.stdin.write(stdin_text.encode("utf-8"))
+        self._process.stdin.close()
 
         assert self._process.stdout is not None
         # Drain stderr concurrently with stdout. The codex CLI writes model

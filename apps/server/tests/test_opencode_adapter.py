@@ -1,4 +1,5 @@
 """OpenCode CLI adapter: argv, event mapping, token/cost summing."""
+import asyncio
 import json
 import os
 import sys
@@ -124,6 +125,38 @@ async def test_run_stream_sums_steps_into_one_result(tmp_path):
         "cache_creation_input_tokens": 1,
     }
     assert result.cost_usd == pytest.approx(0.03)
+
+
+async def test_completed_turn_does_not_wait_for_cli_exit(tmp_path):
+    adapter = _adapter(tmp_path)
+    events = [
+        {"type": "step_finish", "sessionID": "ses_finished", "part": {
+            "reason": "tool-calls", "tokens": {"input": 10}, "cost": 0.01,
+        }},
+        {"type": "text", "part": {"id": "answer", "text": "done"}},
+        {"type": "step_finish", "part": {
+            "reason": "stop", "tokens": {"output": 5}, "cost": 0.02,
+        }},
+    ]
+    script = (
+        "import subprocess,sys,time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"print({json.dumps(chr(10).join(json.dumps(e) for e in events))}, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    adapter._extra_args_prefix = ["-c", script]
+    try:
+        collected = await asyncio.wait_for(_collect(adapter.run_stream("ping")), timeout=3)
+        result, = [event for event in collected if event.type == "result"]
+        assert result.text == "done"
+        assert result.session_id == "ses_finished"
+        assert not result.is_error
+        assert result.usage["input_tokens"] == 10
+        assert result.usage["output_tokens"] == 5
+        assert result.cost_usd == pytest.approx(0.03)
+        assert adapter._process.returncode is not None
+    finally:
+        await adapter.terminate()
 
 
 @pytest.mark.asyncio

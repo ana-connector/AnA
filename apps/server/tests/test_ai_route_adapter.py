@@ -165,7 +165,8 @@ def test_ai_route_docker_exec_receives_key(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(shutil.which("opencode") is None, reason="OpenCode CLI unavailable")
-async def test_ai_route_uses_chat_completions_with_open_code(monkeypatch, tmp_path):
+@pytest.mark.parametrize("prompt", ["Reply OK", "긴 인계 내용\n" * 20000], ids=["short", "large"])
+async def test_ai_route_uses_chat_completions_with_open_code(monkeypatch, tmp_path, prompt):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -218,7 +219,7 @@ async def test_ai_route_uses_chat_completions_with_open_code(monkeypatch, tmp_pa
             extra_env={"AI_ROUTE_API_KEY": "private-test-key"}, workspace_dir=str(tmp_path)
         )
         try:
-            events = [event async for event in adapter.run_stream("Reply OK")]
+            events = [event async for event in adapter.run_stream(prompt)]
         finally:
             await adapter.terminate()
         assert events[-1].type == "result" and events[-1].text == "OK"
@@ -229,6 +230,7 @@ async def test_ai_route_uses_chat_completions_with_open_code(monkeypatch, tmp_pa
         assert posts and all(path == "/api/v1/chat/completions" for path, _, _ in posts)
         assert all(auth == "Bearer private-test-key" and body["model"] == "auto"
                    for _, auth, body in posts)
+        assert prompt in json.dumps(posts[0][2]["messages"], ensure_ascii=False).replace("\\n", "\n")
     finally:
         server.shutdown()
         thread.join(timeout=5)
